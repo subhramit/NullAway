@@ -655,31 +655,6 @@ public class TypeSubstitutionUtils {
         origType, updated, inferredTypes, state.getTypes(), config);
   }
 
-  /** Applies certified full substitutions before the ordinary diagnostic annotation overlay. */
-  static Type updateTypeWithInferredTypes(
-      Type target,
-      Type original,
-      @Nullable Map<Element, Type> candidates,
-      Map<Element, Type> certified,
-      VisitorState state,
-      Config config) {
-    Type substituted = substituteTypeVariables(original, certified, state.getTypes(), config);
-    return updateTypeWithInferredNullability(target, substituted, candidates, state, config);
-  }
-
-  /** Applies certified substitutions to executable types while retaining the attributed shape. */
-  static Type.MethodType updateMethodTypeWithInferredTypes(
-      Type.MethodType target,
-      Type.MethodType original,
-      Map<Element, Type> candidates,
-      Map<Element, Type> certified,
-      VisitorState state,
-      Config config) {
-    Type.MethodType substituted =
-        substituteTypeVariables(original, certified, state.getTypes(), config).asMethodType();
-    return updateMethodTypeWithInferredNullability(target, substituted, candidates, state, config);
-  }
-
   /**
    * Applies {@link #updateTypeWithInferredNullability(Type, Type, Map, VisitorState, Config)} to a
    * method's parameter, return, and thrown types.
@@ -714,6 +689,16 @@ public class TypeSubstitutionUtils {
     } else {
       return new Type.MethodType(argtypes1, restype1, thrown1, methodTypeToUpdate.tsym);
     }
+  }
+
+  /** Substitutes inferred types into a generic method-reference signature. */
+  static Type.MethodType substituteInferredTypesForGenericMethodReference(
+      Type.MethodType methodType,
+      Map<Element, Type> inferredTypes,
+      VisitorState state,
+      Config config) {
+    return (Type.MethodType)
+        substituteTypeVariables(methodType, inferredTypes, state.getTypes(), config);
   }
 
   @SuppressWarnings("ReferenceEquality")
