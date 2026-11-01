@@ -418,14 +418,6 @@ public final class GenericsChecks {
   /** Maps each {@code var}-declared local to its declaration path. */
   private final Map<Symbol, TreePath> varLocalDeclarations = new LinkedHashMap<>();
 
-  /**
-   * Tracks generic method invocations currently undergoing nested-nullability repair so re-entrant
-   * requests for the same invocation can use the already inferred call-site method type rather than
-   * recursing back through the same repair logic. See {@link
-   * #getResolvedCallSignature(ResolvedCall, TreePath, VisitorState, boolean)}
-   */
-  private final Set<MethodInvocationTree> nestedNullabilityRepairInProgress = new LinkedHashSet<>();
-
   /** A standalone qualifier outcome; null means failure without a nullable overlay. */
   private record PolyNullResult(@Nullable Nullness nullness) {}
 
@@ -5684,39 +5676,6 @@ public final class GenericsChecks {
             state,
             calledFromDataflow);
       }
-      if (result instanceof InferenceWithTypes repairResult
-          && invocationTree instanceof MethodInvocationTree methodInvocation) {
-        // Repairing dropped nested nullability annotations can itself inspect actual argument
-        // types. For diamond constructor arguments, that can re-enter method-type computation for
-        // this same invocation while we are still repairing it. In that case, use the already
-        // inferred method type and skip the repair on the recursive call.
-        Set<Element> topLevelOnlyVariables = new LinkedHashSet<>();
-        for (Element variable : call.site.declaredTypeParameters) {
-          var key = new ConstraintSolver.InferenceVariable(variable, invocationTree);
-          if (!repairResult.solution().inferredTypes().containsKey(key)
-              || repairResult.solution().incompleteVariables().contains(key)
-              || repairResult.solution().inconsistentVariables().contains(key)) {
-            topLevelOnlyVariables.add(variable);
-          }
-        }
-        if (!topLevelOnlyVariables.isEmpty()
-            && !nestedNullabilityRepairInProgress.contains(invocationTree)) {
-          nestedNullabilityRepairInProgress.add(methodInvocation);
-          try {
-            methodTypeAtCallSite =
-                restoreNestedNullabilityForTypeVarArguments(
-                    methodInvocation,
-                    methodType,
-                    methodTypeAtCallSite,
-                    topLevelOnlyVariables,
-                    path,
-                    state,
-                    calledFromDataflow);
-          } finally {
-            nestedNullabilityRepairInProgress.remove(invocationTree);
-          }
-        }
-      }
       if (result instanceof InferenceWithTypes successResult) {
         // Keep javac's type structure and copy inferred nullness for partial-result diagnostics.
         Type.MethodType diagnosticSignature =
@@ -5756,42 +5715,7 @@ public final class GenericsChecks {
   }
 
   /**
-   * Restores nested nullability from actual arguments only for variables without a full
-   * substitution. Needed for diamond constructor arguments and fixed caller variables, such as
-   * {@code Supplier<@Nullable T>} in <a href="https://github.com/uber/NullAway/issues/1455">issue
-   * 1455</a>.
-   *
-   * @param invocationTree the method invocation tree for the generic method call
-   * @param origMethodType the declared method type for the generic method (to identify formal
-   *     parameters whose type is a type variable of the method)
-   * @param methodTypeAtCallSite the method type for the generic method as inferred by javac at the
-   *     call site
-   * @param topLevelOnlyVariables variables without a certified full substitution
-   * @param invocationPath the path to the invocation tree, or null if not available
-   * @param state the visitor state
-   * @return {@code methodTypeAtCallSite} with nested nullability restored from actual arguments
-   */
-  private Type.MethodType restoreNestedNullabilityForTypeVarArguments(
-      MethodInvocationTree invocationTree,
-      Type.MethodType origMethodType,
-      Type.MethodType methodTypeAtCallSite,
-      Set<Element> topLevelOnlyVariables,
-      @Nullable TreePath invocationPath,
-      VisitorState state,
-      boolean calledFromDataflow) {
-    return NestedTypeVarSubstitutionRepairVisitor.repairMethodType(
-        this,
-        invocationTree,
-        origMethodType,
-        methodTypeAtCallSite,
-        topLevelOnlyVariables,
-        invocationPath,
-        state,
-        config,
-        calledFromDataflow);
-  }
 
-  /**
    * A generic call, and the corresponding information about its assignment context, for the
    * purposes of inference.
    */
@@ -6977,7 +6901,6 @@ public final class GenericsChecks {
     inferredPolyExpressionTypes.clear();
     inferredVarLocalTypes.clear();
     varLocalDeclarations.clear();
-    nestedNullabilityRepairInProgress.clear();
   }
 
   public boolean isNullableAnnotated(Type type) {
