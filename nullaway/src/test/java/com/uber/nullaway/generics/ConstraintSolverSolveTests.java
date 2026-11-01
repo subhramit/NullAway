@@ -22,6 +22,7 @@ import com.uber.nullaway.NullAwayTestsBase;
 import com.uber.nullaway.Nullness;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
 import com.uber.nullaway.generics.ConstraintSolver.Solution;
+import com.uber.nullaway.generics.ConstraintSolver.SourceOrigin;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -478,7 +479,11 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       for (int index = 1; index < method.getParameters().size(); index++) {
         Type lower = method.getParameters().get(index).type;
         lowers.add(lower);
-        solver.addSubtypeConstraint(lower, fresh.get(declaration), false);
+        solver.addSubtypeConstraint(
+            lower,
+            fresh.get(declaration),
+            false,
+            new SourceOrigin(tree.getParameters().get(index), tree, lower));
       }
       InferenceVariable variable = new InferenceVariable(declaration, tree);
       boolean conflict = tree.getName().toString().endsWith("Conflict");
@@ -502,7 +507,19 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         Collections.rotate(lowers, 1);
       }
       if (conflict) {
-        assertThat(solver.solve().inconsistentVariables()).contains(variable);
+        Solution result = solver.solve();
+        assertThat(result.inconsistentVariables()).contains(variable);
+        var fact =
+            result.lowerConflicts().stream()
+                .filter(candidate -> candidate.variable().equals(variable))
+                .findFirst()
+                .orElseThrow();
+        assertThat(lowers).contains(fact.first().type());
+        assertThat(lowers).contains(fact.second().type());
+        assertThat(fact.first().origins()).isNotEmpty();
+        assertThat(fact.second().origins()).isNotEmpty();
+        assertThat(fact.first().availableSupport(origin -> origin.ownerSite() == tree)).isPresent();
+        assertThat(fact.second().availableSupport(origin -> origin.ownerSite() == tree)).isPresent();
       }
     }
 
@@ -546,6 +563,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       solver.addSubtypeConstraint(lower, fresh.get(declarations.head), false);
       InferenceVariable variable = new InferenceVariable(declarations.head, tree);
       Object first = boundSnapshot(solver, variable);
+      Object reachable = reachableBounds(solver, variable);
+      assertThat(reachableBounds(solver, variable)).isSameInstanceAs(reachable);
       reads.set(0);
       assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(first);
       assertThat(reads.get()).isEqualTo(0);
@@ -567,13 +586,30 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       Object updated = boundSnapshot(solver, variable);
       assertThat(updated).isNotSameInstanceAs(first);
       assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(updated);
+      Object updatedReachable = reachableBounds(solver, variable);
+      assertThat(updatedReachable).isNotSameInstanceAs(reachable);
+      assertThat(reachableBounds(solver, variable)).isSameInstanceAs(updatedReachable);
       Solution result = solver.solve();
       assertThat(result.inconsistentVariables()).contains(variable);
       Object solved = boundSnapshot(solver, variable);
       assertThat(solved).isNotSameInstanceAs(updated);
       assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(solved);
+      assertThat(reachableBounds(solver, variable)).isNotSameInstanceAs(updatedReachable);
       solver.solve();
       assertThat(boundSnapshot(solver, variable)).isNotSameInstanceAs(solved);
+    }
+
+    /** Checks shared provenance-cache hits and invalidation without adding a public testing API. */
+    private static Object reachableBounds(ConstraintSolver solver, InferenceVariable variable) {
+      try {
+        var method =
+            ConstraintSolverImpl.class.getDeclaredMethod(
+                "collectReachableEvidence", InferenceVariable.class, boolean.class);
+        method.setAccessible(true);
+        return method.invoke(solver, variable, true);
+      } catch (ReflectiveOperationException failure) {
+        throw new LinkageError(failure.getMessage(), failure);
+      }
     }
 
     /** Observes snapshot identity without exposing solver implementation details in its API. */
@@ -711,7 +747,12 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       Element t = method.getTypeParameters().head;
       Type shape = method.getParameters().head.type;
       var fresh =
-          solver.registerInferenceVariables(tree, method.getTypeParameters(), Map.of(t, shape));
+          solver.registerInferenceVariables(
+              tree,
+              method.getTypeParameters(),
+              Map.of(),
+              Set.copyOf(method.getTypeParameters()),
+              Map.of(t, shape));
       InferenceVariable variable = new InferenceVariable(t, tree);
       Solution before = solver.solve();
       assertThat(solver.knownNullness(variable)).isNull();
@@ -729,7 +770,12 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       assertThrows(UnsupportedOperationException.class, after.inferredTypes()::clear);
       ConstraintSolver nonNull = new ConstraintSolverImpl(analysis.getConfig(), state, analysis);
       var other =
-          nonNull.registerInferenceVariables(tree, method.getTypeParameters(), Map.of(t, shape));
+          nonNull.registerInferenceVariables(
+              tree,
+              method.getTypeParameters(),
+              Map.of(),
+              Set.copyOf(method.getTypeParameters()),
+              Map.of(t, shape));
       nonNull.addSubtypeConstraint(other.get(t), state.getSymtab().objectType, false);
       nonNull.solve();
       assertThat(nonNull.knownNullness(variable)).isEqualTo(Nullness.NONNULL);
@@ -756,7 +802,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
           name.equals("graphUpdate") || name.equals("fBoundWithConcreteLower")
               ? Map.of(t, word, u, box, v, word)
               : Map.of(t, box, u, box, v, word);
-      var fresh = solver.registerInferenceVariables(tree, order, shapes);
+      var fresh =
+          solver.registerInferenceVariables(tree, order, Map.of(), Set.copyOf(order), shapes);
       solver.addSubtypeConstraint(word, fresh.get(v), false);
       if (name.equals("graphUpdate")) {
         solver.addSubtypeConstraint(withArgument(box, fresh.get(t)), fresh.get(u), false);

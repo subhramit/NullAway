@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
@@ -47,6 +48,42 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   private final Handler handler;
   private final VisitorState state;
   private @Nullable UnsatisfiableConstraintsException deferredFailure;
+
+  /** Explicit source context, scoped around direct and derived constraint generation. */
+  private List<SourceOrigin> currentOrigins = List.of();
+
+  /** One canonical proof scope for all direct, derived, and cyclic evidence in this solver. */
+  private final SourceSupport.Factory sourceSupports = new SourceSupport.Factory();
+
+  private SourceSupport currentSupport = sourceSupports.conjunction(List.of());
+
+  /** Flattened diagnostic context and finite alternative proofs on the existing graph edges. */
+  private record SourceEvidence(List<SourceOrigin> origins, SourceSupport support) {
+    /** Merges independently sufficient edge/path proofs without conjoining their origins. */
+    SourceEvidence or(SourceEvidence other) {
+      return new SourceEvidence(combinedOrigins(origins, other.origins), support.or(other.support));
+    }
+
+    /** Combines the required premises of a path while retaining all diagnostic context. */
+    SourceEvidence and(SourceEvidence other) {
+      return new SourceEvidence(
+          combinedOrigins(origins, other.origins), support.and(other.support));
+    }
+  }
+
+  /** Counts solver-scoped decision nodes for provenance growth and lazy-conflict proof tests. */
+  int sourceSupportNodeCount() {
+    return sourceSupports.allocatedNodeCount();
+  }
+
+  /** Per-solve facts, collected independently of diagnostic annotation-source selection. */
+  private final List<LowerBoundConflict> lowerConflicts = new ArrayList<>();
+
+  private final Set<LowerConflictKey> lowerConflictKeys = new LinkedHashSet<>();
+
+  /** Deduplicates semantic proofs without using projected types as diagnostic source identities. */
+  private record LowerConflictKey(
+      InferenceVariable variable, String first, String second, String shape) {}
 
   /**
    * Maps the symbol of each fresh type variable created by {@link #registerInferenceVariables(Tree,
@@ -93,16 +130,29 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
 
     NullnessState nullness = NullnessState.UNKNOWN;
 
+    /** Alternative derivations of the established root qualifier, separate from its Java shape. */
+    @Nullable SourceSupport nullnessSupport;
+
     /** Important to use a LinkedHashSet here for determinism in error messages. */
     final Set<InferenceVariable> supertypes = new LinkedHashSet<>();
 
     /** Important to use a LinkedHashSet here for determinism in error messages. */
     final Set<InferenceVariable> subtypes = new LinkedHashSet<>();
 
+    /** Scalar edges exclude occurrence-overridden relationships that are only structural. */
+    final Map<InferenceVariable, SourceEvidence> scalarSupertypeOrigins = new LinkedHashMap<>();
+
+    final Map<InferenceVariable, SourceEvidence> scalarSubtypeOrigins = new LinkedHashMap<>();
+
     /** Structural relationships survive explicit occurrence-level root nullness overrides. */
     final Set<InferenceVariable> structuralSupertypes = new LinkedHashSet<>();
 
     final Set<InferenceVariable> structuralSubtypes = new LinkedHashSet<>();
+
+    /** Alternative proofs on directed structural edges, shared by both endpoints. */
+    final Map<InferenceVariable, SourceEvidence> structuralSupertypeOrigins = new LinkedHashMap<>();
+
+    final Map<InferenceVariable, SourceEvidence> structuralSubtypeOrigins = new LinkedHashMap<>();
 
     /**
      * Structured evidence {@code S} with a constraint {@code S <: var}, including arrays, non-raw
@@ -110,6 +160,8 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
      * to a generic supertype can expose nested nullability.
      */
     final Map<String, Type> lowerBoundTypes = new LinkedHashMap<>();
+
+    final Map<String, BoundEvidence> lowerBoundEvidence = new LinkedHashMap<>();
 
     /** Fixed type-variable lower uses retained as declaration-diagnostic provenance. */
     final Map<String, Type> fixedTypeVariableLowerBounds = new LinkedHashMap<>();
@@ -120,6 +172,8 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
      * equality constraint, e.g., between invariant type arguments.
      */
     final Map<String, Type> upperBoundTypes = new LinkedHashMap<>();
+
+    final Map<String, BoundEvidence> upperBoundEvidence = new LinkedHashMap<>();
 
     VarState(boolean nullableAllowed) {
       this.nullableAllowed = nullableAllowed;
@@ -140,6 +194,12 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
       new LinkedHashMap<>();
 
   private int structuredBoundsCacheVersion = -1;
+
+  /** Root-path provenance is reused by nested context walks at the same graph version. */
+  private final Map<ReachableEvidenceKey, List<BoundEvidence>> reachableEvidenceCache =
+      new LinkedHashMap<>();
+
+  private record ReachableEvidenceKey(InferenceVariable variable, boolean lower) {}
 
   /** Successful comparison resolutions are shared within a solve, never across scalar updates. */
   private final Map<InferenceVariable, Type> invariantEvidence = new LinkedHashMap<>();
@@ -314,12 +374,47 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
       Type supertype,
       boolean localVariableType,
       QualifierConstraintHandler qualifierHandler) {
+    addSubtypeConstraintWithSupport(
+        subtype,
+        supertype,
+        localVariableType,
+        sourceSupports.conjunction(List.of()),
+        qualifierHandler);
+  }
+
+  /** Adds an explicit origin without bypassing qualifier dispatch or deferred failures. */
+  @Override
+  public void addSubtypeConstraint(
+      Type subtype, Type supertype, boolean localVariableType, SourceOrigin origin) {
+    if (deferredFailure != null) {
+      return;
+    }
+    addSubtypeConstraintWithSupport(
+        subtype,
+        supertype,
+        localVariableType,
+        sourceSupports.conjunction(List.of(origin)),
+        (sub, sup, local) -> false);
+  }
+
+  /** Scopes the complete source proof around the one shared constraint visitor. */
+  @Override
+  public void addSubtypeConstraintWithSupport(
+      Type subtype,
+      Type supertype,
+      boolean localVariableType,
+      SourceSupport support,
+      QualifierConstraintHandler qualifierHandler) {
     if (deferredFailure != null) {
       return;
     }
     try {
-      subtype.accept(
-          new AddSubtypeConstraintsVisitor(localVariableType, qualifierHandler), supertype);
+      withSources(
+          support.origins(),
+          support,
+          () ->
+              subtype.accept(
+                  new AddSubtypeConstraintsVisitor(localVariableType, qualifierHandler), supertype));
     } catch (UnsatisfiableConstraintsException e) {
       // Let constraint generation finish registering method references that share this result.
       deferredFailure = e;
@@ -329,6 +424,37 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   @Override
   public boolean hasDeferredFailure() {
     return deferredFailure != null;
+  }
+
+  /** Returns scalar provenance independently of candidate construction or certification. */
+  @Override
+  public SourceSupport nullnessSupport(InferenceVariable variable) {
+    VarState value = vars.get(variable);
+    return value == null || value.nullnessSupport == null
+        ? sourceSupports.conjunction(List.of())
+        : value.nullnessSupport;
+  }
+
+  /** Scopes both flattened context and supporting alternatives through derived constraints. */
+  private void withSources(List<SourceOrigin> origins, SourceSupport support, Runnable action) {
+    List<SourceOrigin> previous = currentOrigins;
+    SourceSupport previousSupport = currentSupport;
+    currentOrigins = origins;
+    currentSupport = support;
+    try {
+      action.run();
+    } finally {
+      currentOrigins = previous;
+      currentSupport = previousSupport;
+    }
+  }
+
+  /** Combines independent derivation premises without losing origin order or ownership. */
+  private static List<SourceOrigin> combinedOrigins(
+      List<SourceOrigin> first, List<SourceOrigin> second) {
+    Set<SourceOrigin> origins = new LinkedHashSet<>(first);
+    origins.addAll(second);
+    return List.copyOf(origins);
   }
 
   class AddSubtypeConstraintsVisitor extends Types.DefaultTypeVisitor<@Nullable Void, Type> {
@@ -607,7 +733,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     if (deferredFailure != null) {
       throw deferredFailure;
     }
+    lowerConflicts.clear();
+    lowerConflictKeys.clear();
     structuredBoundsCache.clear();
+    reachableEvidenceCache.clear();
     declaredBoundsCache.clear();
     invariantEvidence.clear();
     evidenceSubstitutions.clear();
@@ -630,7 +759,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
         case NONNULL -> {
           /* S <: tv  &  tv NONNULL  ⇒  S NONNULL */
           for (InferenceVariable sub : st.subtypes) {
-            if (updateNullness(sub, NullnessState.NONNULL)) {
+            SourceSupport support =
+                nullnessSupport(inferenceVar)
+                    .and(Objects.requireNonNull(st.scalarSubtypeOrigins.get(sub)).support());
+            if (updateNullness(sub, NullnessState.NONNULL, support)) {
               work.add(sub);
             }
           }
@@ -638,7 +770,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
         case NULLABLE -> {
           /* tv <: T  &  tv NULLABLE  ⇒  T NULLABLE */
           for (InferenceVariable sup : st.supertypes) {
-            if (updateNullness(sup, NullnessState.NULLABLE)) {
+            SourceSupport support =
+                nullnessSupport(inferenceVar)
+                    .and(Objects.requireNonNull(st.scalarSupertypeOrigins.get(sup)).support());
+            if (updateNullness(sup, NullnessState.NULLABLE, support)) {
               work.add(sup);
             }
           }
@@ -683,9 +818,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     validateSolution(result, incomplete, inconsistent);
     propagateSolutionStatus(incomplete, inconsistent);
     collectLowerConflicts(result, incomplete, inconsistent);
+    lowerConflicts.forEach(conflict -> inconsistent.add(conflict.variable()));
     propagateSolutionStatus(incomplete, inconsistent);
 
-    return new Solution(result, incomplete, inconsistent);
+    return new Solution(result, incomplete, inconsistent, lowerConflicts);
   }
 
   /**
@@ -929,7 +1065,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     return substituteEvidence(source, replacements);
   }
 
-  /** Marks invariant lower disagreements after candidate construction, independently of overlay. */
+  /** Marks invariant disagreements while retaining original supporting solver bounds. */
   private void collectLowerConflicts(
       Map<InferenceVariable, Type> result,
       Set<InferenceVariable> incomplete,
@@ -946,21 +1082,33 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
       if (shape != null) {
         StructuredBounds bounds = structuredBounds(variable);
         validateLowerAnnotationsAtShape(
-            variable, substituteBounds(bounds.lower(), replacements), shape, inconsistent);
+            variable, bounds.lowerEvidence(), substituteBounds(bounds.lower(), replacements), shape);
       }
     }
   }
 
-  /**
-   * Checks lower consistency with independent representatives at each position, not all lower
-   * pairs. Opaque roots and subtrees supply no proof, but cannot hide concrete evidence in later
-   * lowers. This check never confirms a shape or supplies annotations for candidate construction.
-   */
+  /** One current slot and its original, unprojected source, if provenance is requested. */
+  private record LowerEvidence(Type type, @Nullable BoundEvidence source) {
+    /** Keeps the original proof when descending into a corresponding child. */
+    LowerEvidence at(Type child) {
+      return new LowerEvidence(child, source);
+    }
+  }
+
+  /** Checks sourced bounds with the same linear traversal used by source-less validation. */
   private void validateLowerAnnotationsAtShape(
-      InferenceVariable variable,
-      List<Type> lowers,
-      Type shape,
-      Set<InferenceVariable> inconsistent) {
+      InferenceVariable variable, List<BoundEvidence> sources, List<Type> lowers, Type shape) {
+    List<LowerEvidence> evidence = new ArrayList<>();
+    for (int index = 0; index < lowers.size(); index++) {
+      evidence.add(new LowerEvidence(lowers.get(index), sources.get(index)));
+    }
+    validateLowerEvidenceAtShape(
+        variable, evidence, shape, LowerVariance.COVARIANT, false, new LinkedHashSet<>());
+  }
+
+  /** Retains the reflection entry point used by materialized-work and consistency tests. */
+  private void validateLowerAnnotationsAtShape(
+      InferenceVariable variable, List<Type> lowers, Type shape, Set<InferenceVariable> inconsistent) {
     if (lowers.size() == 2) {
       validateLowerAnnotationsAtShape(variable, lowers.get(0), lowers.get(1), shape, inconsistent);
     } else {
@@ -969,54 +1117,58 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     }
   }
 
-  /** Retains the pair entry point and avoids allocating per-position groups for just two lowers. */
+  /** Retains the pair entry point without enumerating pairs for larger bound sets. */
   private void validateLowerAnnotationsAtShape(
-      InferenceVariable variable,
-      Type first,
-      Type second,
-      Type shape,
+      InferenceVariable variable, Type first, Type second, Type shape,
       Set<InferenceVariable> inconsistent) {
     validateLowerAnnotationsAtShape(
         variable, List.of(first, second), shape, LowerVariance.COVARIANT, false, inconsistent);
   }
 
-  /**
-   * Visits corresponding children once per lower. Invariant positions compare known root facts and
-   * nominal constructors separately before descending; a representative with an unknown child is
-   * therefore useful at its other children. Variant roots impose no equality requirement.
-   */
+  /** Adapts source-less slots without changing reflection contracts of solver work tests. */
   private void validateLowerAnnotationsAtShape(
-      InferenceVariable variable,
-      List<Type> lowers,
-      Type shape,
-      LowerVariance variance,
-      boolean compareRoot,
-      Set<InferenceVariable> inconsistent) {
+      InferenceVariable variable, List<Type> lowers, Type shape, LowerVariance variance,
+      boolean compareRoot, Set<InferenceVariable> inconsistent) {
+    List<LowerEvidence> evidence = new ArrayList<>();
+    for (Type lower : lowers) {
+      evidence.add(new LowerEvidence(lower, null));
+    }
+    validateLowerEvidenceAtShape(variable, evidence, shape, variance, compareRoot, inconsistent);
+  }
+
+  /**
+   * Visits each lower once per position, retaining its original source through child decomposition.
+   * Root and constructor representatives are independent; javac supplies the traversal shape.
+   */
+  private void validateLowerEvidenceAtShape(
+      InferenceVariable variable, List<LowerEvidence> lowers, Type shape, LowerVariance variance,
+      boolean compareRoot, Set<InferenceVariable> inconsistent) {
     if (lowers.size() == 2) {
+      LowerEvidence first = lowers.get(0);
+      LowerEvidence second = lowers.get(1);
       if (compatibleLowerSlotAtShape(
-              new LowerSlot(lowers.get(0), lowers.get(1), shape, variance, compareRoot))
+              new LowerSlot(first.type(), second.type(), shape, variance, compareRoot))
           == BoundRelation.VIOLATED) {
-        inconsistent.add(variable);
+        recordLowerConflict(variable, first, second, shape, inconsistent);
       }
       return;
     }
-    if (lowers.size() < 2 || !beginBoundComparison("lower-at-shape", lowers.get(0), shape)) {
+    if (lowers.size() < 2
+        || !beginBoundComparison("lower-at-shape", lowers.get(0).type(), shape)) {
       return;
     }
-    List<Type> originalLowers = lowers;
+    List<LowerEvidence> originalLowers = lowers;
     try {
       if (variance == LowerVariance.INVARIANT && !(shape instanceof WildcardType)) {
-        lowers = invariantLowerEvidence(variable, lowers, compareRoot, inconsistent);
+        lowers = invariantLowerEvidence(variable, lowers, shape, compareRoot, inconsistent);
         if (lowers.size() < 2) {
           return;
         }
-        // Constructor representatives check nominal agreement only. Keep javac's child shapes:
-        // copying the first lower's Pair<?, ?> or Outer<?> would erase later nested evidence.
       }
       List<LowerSlot> positions = List.of();
-      List<List<Type>> evidence = new ArrayList<>();
-      for (Type lower : lowers) {
-        List<LowerSlot> children = lowerShapeSlots(lower, lower, shape, variance);
+      List<List<LowerEvidence>> evidence = new ArrayList<>();
+      for (LowerEvidence lower : lowers) {
+        List<LowerSlot> children = lowerShapeSlots(lower.type(), lower.type(), shape, variance);
         if (children == null || children.isEmpty()) {
           continue;
         }
@@ -1027,64 +1179,81 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
           }
         }
         for (int index = 0; index < children.size(); index++) {
-          evidence.get(index).add(children.get(index).first());
+          evidence.get(index).add(lower.at(children.get(index).first()));
         }
       }
       for (int index = 0; index < positions.size(); index++) {
         LowerSlot position = positions.get(index);
-        validateLowerAnnotationsAtShape(
-            variable,
-            evidence.get(index),
-            position.shape(),
-            position.variance(),
-            position.compareRoot(),
-            inconsistent);
+        validateLowerEvidenceAtShape(
+            variable, evidence.get(index), position.shape(), position.variance(),
+            position.compareRoot(), inconsistent);
       }
     } finally {
-      endBoundComparison("lower-at-shape", originalLowers.get(0), shape);
+      endBoundComparison("lower-at-shape", originalLowers.get(0).type(), shape);
     }
   }
 
-  /**
-   * Collects usable invariant structure while independently checking roots and constructors. An
-   * unresolved variable can still supply a known root; a raw class cannot supply child positions.
-   */
-  private List<Type> invariantLowerEvidence(
-      InferenceVariable variable,
-      List<Type> lowers,
-      boolean compareRoot,
-      Set<InferenceVariable> inconsistent) {
-    List<Type> evidence = new ArrayList<>();
+  /** Checks known roots independently of usable invariant structure and retains both witnesses. */
+  private List<LowerEvidence> invariantLowerEvidence(
+      InferenceVariable variable, List<LowerEvidence> lowers, Type shape,
+      boolean compareRoot, Set<InferenceVariable> inconsistent) {
+    List<LowerEvidence> evidence = new ArrayList<>();
     BoundNullness root = BoundNullness.UNKNOWN;
-    Type representative = null;
-    for (Type lower : lowers) {
-      if (GenericsUtils.asWildcard(lower) != null) {
+    LowerEvidence rootSource = null;
+    LowerEvidence representative = null;
+    for (LowerEvidence lower : lowers) {
+      if (GenericsUtils.asWildcard(lower.type()) != null) {
         continue;
       }
       if (compareRoot) {
-        BoundNullness next = boundNullness(lower);
+        BoundNullness next = boundNullness(lower.type());
         if (next != BoundNullness.UNKNOWN) {
           if (root != BoundNullness.UNKNOWN && root != next) {
-            inconsistent.add(variable);
+            recordLowerConflict(variable, castToNonNull(rootSource), lower, shape, inconsistent);
           }
           root = next;
+          rootSource = lower;
         }
       }
-      Type resolved = lower instanceof TypeVar ? resolveInvariantOccurrence(lower) : lower;
-      if (resolved == null
-          || resolved instanceof TypeVar
+      Type resolved =
+          lower.type() instanceof TypeVar ? resolveInvariantOccurrence(lower.type()) : lower.type();
+      if (resolved == null || resolved instanceof TypeVar
           || (resolved instanceof ClassType clazz && clazz.isRaw())) {
         continue;
       }
+      LowerEvidence current = lower.at(resolved);
       if (representative == null) {
-        representative = resolved;
-      } else if (!sameLowerConstructor(representative, resolved)) {
-        inconsistent.add(variable);
+        representative = current;
+      } else if (!sameLowerConstructor(representative.type(), resolved)) {
+        recordLowerConflict(variable, representative, current, shape, inconsistent);
         continue;
       }
-      evidence.add(resolved);
+      evidence.add(current);
     }
     return evidence;
+  }
+
+  /** Materializes source proofs only for proven disagreements, not successful comparisons. */
+  private void recordLowerConflict(
+      InferenceVariable variable, LowerEvidence first, LowerEvidence second, Type shape,
+      Set<InferenceVariable> inconsistent) {
+    inconsistent.add(variable);
+    BoundEvidence firstSource = first.source();
+    BoundEvidence secondSource = second.source();
+    if (firstSource == null || secondSource == null) {
+      return;
+    }
+    Type originalShape = javacInstantiations.getOrDefault(variable, shape);
+    LowerConflictKey key =
+        new LowerConflictKey(
+            variable, structuredTypeKey(firstSource.type()), structuredTypeKey(secondSource.type()),
+            structuredTypeKey(originalShape));
+    if (lowerConflictKeys.add(key)) {
+      lowerConflicts.add(
+          new LowerBoundConflict(
+              variable, withReferencedValueSupport(withReferencedOrigins(firstSource)),
+              withReferencedValueSupport(withReferencedOrigins(secondSource)), originalShape));
+    }
   }
 
   /** Compares only this node's Java constructor; child annotations are checked independently. */
@@ -1395,7 +1564,25 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
    * targets or call arguments. Keeping them separate allows declaration-bound violations to be
    * diagnosed when a full substitution is unavailable.
    */
-  private record StructuredBounds(List<Type> lower, List<Type> upper, List<Type> declaredUpper) {}
+  private record StructuredBounds(
+      List<Type> lower,
+      List<Type> upper,
+      List<Type> declaredUpper,
+      List<BoundEvidence> lowerEvidence,
+      List<BoundEvidence> upperEvidence) {
+    /** Keeps semantic type lists and their provenance snapshots in corresponding order. */
+    StructuredBounds(
+        List<BoundEvidence> lowerEvidence,
+        List<BoundEvidence> upperEvidence,
+        List<Type> declaredUpper) {
+      this(
+          lowerEvidence.stream().map(BoundEvidence::type).toList(),
+          upperEvidence.stream().map(BoundEvidence::type).toList(),
+          declaredUpper,
+          lowerEvidence,
+          upperEvidence);
+    }
+  }
 
   /**
    * Adds constraints implied by declared upper bounds and by every structured lower/upper pair.
@@ -1409,16 +1596,23 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     int versionBeforePass;
     do {
       versionBeforePass = structuredConstraintVersion;
-      for (InferenceVariable variable : new ArrayList<>(vars.keySet())) {
-        addDeclaredUpperBoundEdge(variable);
-        StructuredBounds bounds = structuredBounds(variable);
-        Type shape = javacInstantiations.get(variable);
+      for (InferenceVariable inferenceVar : new ArrayList<>(vars.keySet())) {
+        addDeclaredUpperBoundEdge(inferenceVar);
+        StructuredBounds bounds = structuredBounds(inferenceVar);
+        Type shape = javacInstantiations.get(inferenceVar);
         if (shape != null) {
-          constrainSharedLowerSlots(bounds.lower(), shape, LowerVariance.COVARIANT);
+          List<LowerEvidence> evidence = new ArrayList<>();
+          for (BoundEvidence lower : bounds.lowerEvidence()) {
+            evidence.add(new LowerEvidence(lower.type(), lower));
+          }
+          constrainSharedLowerEvidence(evidence, shape, LowerVariance.COVARIANT);
         }
-        for (Type lower : bounds.lower()) {
-          for (Type upper : bounds.upper()) {
-            constrainSubtype(lower, upper, false);
+        for (BoundEvidence lower : bounds.lowerEvidence()) {
+          for (BoundEvidence upper : bounds.upperEvidence()) {
+            withSources(
+                combinedOrigins(lower.origins(), upper.origins()),
+                lower.support().and(upper.support()),
+                () -> constrainSubtype(lower.type(), upper.type(), false));
           }
         }
       }
@@ -1542,26 +1736,35 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     return GenericsUtils.effectiveWildcardUpperBound(evidence, state, config, handler);
   }
 
-  /**
-   * Equates each invariant slot with one representative, rather than comparing all lower pairs.
-   * Representatives are selected separately at each position: a raw or opaque lower must not hide a
-   * shared slot in later lowers. Variant positions only supply the traversal shape; recursive
-   * comparisons retain the existing conservative pair guard.
-   */
-  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
+  /** Retains the source-less reflection entry point for shared-slot work and recursion tests. */
   private void constrainSharedLowerSlots(List<Type> lowers, Type shape, LowerVariance variance) {
+    List<LowerEvidence> evidence = new ArrayList<>();
+    for (Type lower : lowers) {
+      evidence.add(new LowerEvidence(lower, null));
+    }
+    constrainSharedLowerEvidence(evidence, shape, variance);
+  }
+
+  /** Equates each invariant slot with one representative while retaining both source premises. */
+  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
+  private void constrainSharedLowerEvidence(
+      List<LowerEvidence> lowers, Type shape, LowerVariance variance) {
     String mode = "shared-lower-slots-" + variance;
-    if (lowers.size() < 2 || !beginBoundComparison(mode, lowers.get(0), shape)) {
+    if (lowers.size() < 2 || !beginBoundComparison(mode, lowers.get(0).type(), shape)) {
       return;
     }
     try {
       if (variance == LowerVariance.INVARIANT) {
-        for (Type lower : lowers) {
-          if (inferenceVariableForStructure(lower) != null) {
-            for (Type other : lowers) {
+        for (LowerEvidence lower : lowers) {
+          if (inferenceVariableForStructure(lower.type()) != null) {
+            for (LowerEvidence other : lowers) {
               if (other != lower) {
-                constrainSubtype(lower, other, false);
-                constrainSubtype(other, lower, false);
+                withLowerSources(
+                    lower, other,
+                    () -> {
+                      constrainSubtype(lower.type(), other.type(), false);
+                      constrainSubtype(other.type(), lower.type(), false);
+                    });
               }
             }
             return;
@@ -1569,9 +1772,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
         }
       }
       List<LowerSlot> positions = List.of();
-      List<List<Type>> evidence = new ArrayList<>();
-      for (Type lower : lowers) {
-        List<LowerSlot> children = lowerShapeSlots(lower, lower, shape, variance);
+      List<List<LowerEvidence>> evidence = new ArrayList<>();
+      for (LowerEvidence lower : lowers) {
+        List<LowerSlot> children = lowerShapeSlots(lower.type(), lower.type(), shape, variance);
         if (children == null || children.isEmpty()) {
           continue;
         }
@@ -1582,16 +1785,29 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
           }
         }
         for (int index = 0; index < children.size(); index++) {
-          evidence.get(index).add(children.get(index).first());
+          evidence.get(index).add(lower.at(children.get(index).first()));
         }
       }
       for (int index = 0; index < positions.size(); index++) {
         LowerSlot position = positions.get(index);
-        constrainSharedLowerSlots(evidence.get(index), position.shape(), position.variance());
+        constrainSharedLowerEvidence(evidence.get(index), position.shape(), position.variance());
       }
     } finally {
-      endBoundComparison(mode, lowers.get(0), shape);
+      endBoundComparison(mode, lowers.get(0).type(), shape);
     }
+  }
+
+  /** Combines the two original relation premises without resolving their symbolic slot values. */
+  private void withLowerSources(LowerEvidence first, LowerEvidence second, Runnable action) {
+    BoundEvidence firstSource = first.source();
+    BoundEvidence secondSource = second.source();
+    if (firstSource == null || secondSource == null) {
+      action.run();
+      return;
+    }
+    withSources(
+        combinedOrigins(firstSource.origins(), secondSource.origins()),
+        firstSource.support().and(secondSource.support()), action);
   }
 
   /** Adds a variable edge for a declared dependent upper bound such as {@code U extends T}. */
@@ -1620,6 +1836,11 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     addStructuralVariableEdge(subtype, supertype);
     boolean changed = getState(subtype).supertypes.add(supertype);
     changed |= getState(supertype).subtypes.add(subtype);
+    SourceEvidence previous = getState(subtype).scalarSupertypeOrigins.get(supertype);
+    SourceEvidence source = new SourceEvidence(currentOrigins, currentSupport);
+    SourceEvidence merged = previous == null ? source : previous.or(source);
+    getState(subtype).scalarSupertypeOrigins.put(supertype, merged);
+    getState(supertype).scalarSubtypeOrigins.put(subtype, merged);
     if (changed) {
       structuredConstraintVersion++;
     }
@@ -1631,6 +1852,12 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     VarState supertypeState = getState(supertype);
     boolean changed = subtypeState.structuralSupertypes.add(supertype);
     changed |= supertypeState.structuralSubtypes.add(subtype);
+    SourceEvidence previous = subtypeState.structuralSupertypeOrigins.get(supertype);
+    SourceEvidence sources = new SourceEvidence(currentOrigins, currentSupport);
+    SourceEvidence merged = previous == null ? sources : previous.or(sources);
+    subtypeState.structuralSupertypeOrigins.put(supertype, merged);
+    supertypeState.structuralSubtypeOrigins.put(subtype, merged);
+    changed |= !merged.equals(previous);
     if (changed) {
       structuredConstraintVersion++;
     }
@@ -1863,18 +2090,24 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
 
   /** Reuses breadth-first bound snapshots for each variable at the current graph version. */
   private StructuredBounds structuredBounds(InferenceVariable inferenceVar) {
-    if (structuredBoundsCacheVersion != structuredConstraintVersion) {
-      structuredBoundsCache.clear();
-      structuredBoundsCacheVersion = structuredConstraintVersion;
-      invariantEvidence.clear();
-    }
+    refreshStructuredCaches();
     return structuredBoundsCache.computeIfAbsent(
         inferenceVar,
         variable ->
             new StructuredBounds(
-                collectStructuredTypes(variable, true),
-                collectStructuredTypes(variable, false),
+                collectStructuredEvidence(variable, true),
+                collectStructuredEvidence(variable, false),
                 List.copyOf(collectDeclaredUpperBounds(variable))));
+  }
+
+  /** Invalidates semantic and provenance snapshots together when graph inputs change. */
+  private void refreshStructuredCaches() {
+    if (structuredBoundsCacheVersion != structuredConstraintVersion) {
+      structuredBoundsCache.clear();
+      reachableEvidenceCache.clear();
+      structuredBoundsCacheVersion = structuredConstraintVersion;
+      invariantEvidence.clear();
+    }
   }
 
   /** Collects declaration/model structured upper bounds reachable through supertype edges. */
@@ -1902,31 +2135,135 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     return result;
   }
 
-  /** Collects reachable structural evidence without source attribution or proof histories. */
-  private List<Type> collectStructuredTypes(InferenceVariable start, boolean lower) {
-    Map<String, Type> result = new LinkedHashMap<>();
-    Deque<InferenceVariable> work = new ArrayDeque<>();
-    Set<InferenceVariable> visited = new LinkedHashSet<>();
-    work.add(start);
-    while (!work.isEmpty()) {
-      InferenceVariable current = work.removeFirst();
-      if (!visited.add(current)) {
+  /**
+   * Collects structured lower bounds through subtype edges or upper bounds through supertype edges.
+   * Declared structured upper bounds, including each component of an intersection bound, are added
+   * while collecting upper bounds. Alternative paths and conjunctive edge premises propagate to a
+   * canonical Boolean fixed point, including across cycles. Diagnostic context propagates
+   * separately. Both semantic and provenance additions participate in the fixed point.
+   */
+  private List<BoundEvidence> collectStructuredEvidence(InferenceVariable start, boolean lower) {
+    // Transitive diagnostic context and value proofs are expanded only for proven conflicts.
+    return collectReachableEvidence(start, lower);
+  }
+
+  /**
+   * Collects origins of nested generic-call evidence without unfolding its type. Each referenced
+   * variable is visited once, including cyclic dependencies; only provenance, never a resolved
+   * nullness outcome or a recursive default, is collected here. These transitive sources are
+   * diagnostic context, not additional premises of the original constraint.
+   */
+  private BoundEvidence withReferencedOrigins(BoundEvidence bound) {
+    Set<SourceOrigin> origins = new LinkedHashSet<>(bound.origins());
+    Deque<Element> worklist = new ArrayDeque<>(referencedInferenceSymbols(List.of(bound.type())));
+    Set<Element> visited = new LinkedHashSet<>();
+    while (!worklist.isEmpty()) {
+      Element symbol = worklist.removeFirst();
+      if (!visited.add(symbol)) {
         continue;
       }
+      InferenceVariable dependency = castToNonNull(inferenceVariables.get(symbol));
+      for (BoundEvidence source : collectReachableEvidence(dependency, true)) {
+        origins.addAll(source.origins());
+        worklist.addAll(referencedInferenceSymbols(List.of(source.type())));
+      }
+    }
+    return new BoundEvidence(bound.type(), List.copyOf(origins), bound.support());
+  }
+
+  /**
+   * Adds premises used to resolve symbolic positions when a bound becomes a conflict source. Unlike
+   * diagnostic context collection, only evidence for actual referenced values participates. Each
+   * distinct bound used by value resolution is required; deduplicated proofs for that bound remain
+   * alternatives. Visiting each symbol once closes cyclic value dependencies without a proof DAG.
+   * Constraint preparation deliberately uses the original relation support instead: deriving a
+   * constraint on a slot does not require first solving that slot's value.
+   */
+  private BoundEvidence withReferencedValueSupport(BoundEvidence bound) {
+    SourceSupport support = bound.support();
+    Deque<Element> worklist = new ArrayDeque<>(referencedInferenceSymbols(List.of(bound.type())));
+    Set<Element> visited = new LinkedHashSet<>();
+    while (!worklist.isEmpty()) {
+      Element symbol = worklist.removeFirst();
+      if (!visited.add(symbol)) {
+        continue;
+      }
+      StructuredBounds values = structuredBounds(castToNonNull(inferenceVariables.get(symbol)));
+      List<BoundEvidence> sources =
+          values.lowerEvidence().isEmpty() ? values.upperEvidence() : values.lowerEvidence();
+      for (BoundEvidence source : sources) {
+        support = support.and(source.support());
+        worklist.addAll(referencedInferenceSymbols(List.of(source.type())));
+      }
+    }
+    return new BoundEvidence(bound.type(), bound.origins(), support);
+  }
+
+  /** Reuses root-edge evidence and alternative path proofs at the current constraint version. */
+  private List<BoundEvidence> collectReachableEvidence(InferenceVariable start, boolean lower) {
+    refreshStructuredCaches();
+    return reachableEvidenceCache.computeIfAbsent(
+        new ReachableEvidenceKey(start, lower), key -> computeReachableEvidence(start, lower));
+  }
+
+  /** Closes directed edge premises to a canonical fixed point, retaining stored bound keys. */
+  private List<BoundEvidence> computeReachableEvidence(InferenceVariable start, boolean lower) {
+    Map<String, BoundEvidence> result = new LinkedHashMap<>();
+    Deque<InferenceVariable> worklist = new ArrayDeque<>();
+    Map<InferenceVariable, SourceEvidence> pathOrigins = new LinkedHashMap<>();
+    worklist.add(start);
+    pathOrigins.put(start, new SourceEvidence(List.of(), sourceSupports.conjunction(List.of())));
+    while (!worklist.isEmpty()) {
+      InferenceVariable current = worklist.removeFirst();
       VarState st = vars.get(current);
       if (st == null) {
         continue;
       }
-      (lower ? st.lowerBoundTypes : st.upperBoundTypes).forEach(result::putIfAbsent);
+      SourceEvidence path = castToNonNull(pathOrigins.get(current));
+      Map<String, BoundEvidence> bounds = lower ? st.lowerBoundEvidence : st.upperBoundEvidence;
+      for (Map.Entry<String, BoundEvidence> entry : bounds.entrySet()) {
+        BoundEvidence bound = entry.getValue();
+        mergeBoundEvidence(
+            result, entry.getKey(),
+            new BoundEvidence(
+                bound.type(), combinedOrigins(bound.origins(), path.origins()),
+                bound.support().and(path.support())));
+      }
       if (!lower) {
         Type.TypeVar fresh = freshTypeVariableForInferenceVariable.get(current);
         if (fresh != null && nullnessMarkedDeclarationBounds.contains(current)) {
-          declaredStructuredBounds(fresh.getUpperBound()).forEach(result::putIfAbsent);
+          for (Map.Entry<String, Type> entry :
+              declaredStructuredBounds(fresh.getUpperBound()).entrySet()) {
+            mergeBoundEvidence(
+                result, entry.getKey(),
+                new BoundEvidence(entry.getValue(), path.origins(), path.support()));
+          }
         }
       }
-      work.addAll(lower ? st.structuralSubtypes : st.structuralSupertypes);
+      Map<InferenceVariable, SourceEvidence> edges =
+          lower ? st.structuralSubtypeOrigins : st.structuralSupertypeOrigins;
+      for (InferenceVariable next : lower ? st.structuralSubtypes : st.structuralSupertypes) {
+        SourceEvidence propagated = path.and(castToNonNull(edges.get(next)));
+        SourceEvidence previous = pathOrigins.get(next);
+        SourceEvidence merged = previous == null ? propagated : previous.or(propagated);
+        if (!merged.equals(previous)) {
+          pathOrigins.put(next, merged);
+          worklist.add(next);
+        }
+      }
     }
     return List.copyOf(result.values());
+  }
+
+  /** Merges independently sufficient proofs without recomputing stored type fingerprints. */
+  private void mergeBoundEvidence(
+      Map<String, BoundEvidence> result, String key, BoundEvidence bound) {
+    BoundEvidence previous = result.get(key);
+    result.put(
+        key, previous == null ? bound :
+            new BoundEvidence(
+                previous.type(), combinedOrigins(previous.origins(), bound.origins()),
+                previous.support().or(bound.support())));
   }
 
   /** Retains declaration fingerprints so collecting reachable bounds does not recompute them. */
@@ -2613,7 +2950,19 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
       return;
     }
     Map<String, Type> bounds = lower ? st.lowerBoundTypes : st.upperBoundTypes;
-    if (bounds.putIfAbsent(key, boundType) == null) {
+    boolean changed = bounds.putIfAbsent(key, boundType) == null;
+    Map<String, BoundEvidence> evidence = lower ? st.lowerBoundEvidence : st.upperBoundEvidence;
+    BoundEvidence previous = evidence.get(key);
+    BoundEvidence merged =
+        new BoundEvidence(
+            previous == null ? boundType : previous.type(),
+            previous == null ? currentOrigins : combinedOrigins(previous.origins(), currentOrigins),
+            previous == null ? currentSupport : previous.support().or(currentSupport));
+    if (!merged.equals(previous)) {
+      evidence.put(key, merged);
+      changed = true;
+    }
+    if (changed) {
       structuredConstraintVersion++;
     }
   }
@@ -2847,20 +3196,32 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
    */
   private boolean updateNullness(InferenceVariable inferenceVar, NullnessState n)
       throws UnsatisfiableConstraintsException {
-    VarState st = getState(inferenceVar);
+    return updateNullness(inferenceVar, n, currentSupport);
+  }
 
+  /** Propagates both the root fact and its alternative derivations to the scalar fixed point. */
+  private boolean updateNullness(
+      InferenceVariable inferenceVar, NullnessState n, SourceSupport support) {
+    VarState st = getState(inferenceVar);
     if (st.nullness == n) {
-      return false;
+      SourceSupport previous = nullnessSupport(inferenceVar);
+      SourceSupport merged = previous.or(support);
+      st.nullnessSupport = merged;
+      return !merged.equals(previous);
     }
     if (n == NullnessState.NULLABLE && !st.nullableAllowed) {
       throw new UnsatisfiableConstraintsException(
-          inferenceVar.typeVariable(), true, inferenceVar.site());
+          inferenceVar.typeVariable(), true, inferenceVar.site(), support);
     }
     if (st.nullness != NullnessState.UNKNOWN) {
       throw new UnsatisfiableConstraintsException(
-          inferenceVar.typeVariable(), false, inferenceVar.site());
+          inferenceVar.typeVariable(),
+          false,
+          inferenceVar.site(),
+          nullnessSupport(inferenceVar).and(support));
     }
     st.nullness = n;
+    st.nullnessSupport = support;
     return true;
   }
 
