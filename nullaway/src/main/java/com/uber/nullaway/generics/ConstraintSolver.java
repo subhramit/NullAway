@@ -520,6 +520,14 @@ public interface ConstraintSolver {
     }
   }
 
+  /** A fixed caller bound cannot satisfy a non-null wildcard requirement at its owning call. */
+  class NonNullWildcardBoundViolationException extends UnsatisfiableConstraintsException {
+    /** Records the wildcard variable whose non-null bound rejects the actual fixed bound. */
+    public NonNullWildcardBoundViolationException(InferenceVariable variable) {
+      super(variable.typeVariable(), true, variable.site());
+    }
+  }
+
   /**
    * A proven nested declaration-bound violation with no safe annotation source for ordinary
    * compatibility diagnostics. The caller reports the lower/upper pair at the owning site.
