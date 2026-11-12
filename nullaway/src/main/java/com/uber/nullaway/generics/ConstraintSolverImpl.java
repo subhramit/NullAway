@@ -129,7 +129,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
 
   /** Per-variable state (nullability, sub-/supertype edges). */
   private static final class VarState {
-    /** Whether the effective declaration/model upper bound permits nullable instantiations. */
+    /** Whether the effective upper bound permits nullable instantiations and wildcard bounds. */
     final boolean nullableAllowed;
 
     NullnessState nullness = NullnessState.UNKNOWN;
