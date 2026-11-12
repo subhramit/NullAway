@@ -1407,7 +1407,6 @@ public class StructuredBoundsTests {
     }
 
     /**
-
      * Checks capture-converted actuals against fresh wildcard targets using fixed caller bounds.
      */
     private static void checkCapturedWildcard(
