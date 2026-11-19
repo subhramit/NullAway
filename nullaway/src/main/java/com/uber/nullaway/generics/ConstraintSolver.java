@@ -365,9 +365,13 @@ public interface ConstraintSolver {
       InferenceVariable variable, BoundEvidence first, BoundEvidence second, Type shape) {}
 
   /**
-   * Inferred annotation sources and their certification status. Sources for incomplete or
-   * inconsistent variables are retained for ordinary compatibility diagnostics, not for caching as
-   * successful inference. All collections are immutable snapshots in insertion order.
+   * Candidate types with independent completeness and consistency status. Only candidates absent
+   * from both status sets may be applied as full substitutions.
+   *
+   * @param inferredTypes a candidate for every registered variable
+   * @param incompleteVariables variables whose Java structure cannot be confirmed
+   * @param inconsistentVariables variables whose bounds conflict
+   * @param lowerConflicts independently established conflicts and their source evidence
    */
   record Solution(
       Map<InferenceVariable, Type> inferredTypes,
