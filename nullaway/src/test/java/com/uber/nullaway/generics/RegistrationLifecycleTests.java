@@ -21,7 +21,10 @@ import java.util.Map;
 import javax.lang.model.element.Element;
 import org.junit.Test;
 
-/** Repeated registration preserves graph identity, declaration bounds, constraints, and shapes. */
+/**
+ * Repeated registration preserves fresh-variable identity, declaration bounds, constraints, and
+ * shapes.
+ */
 public class RegistrationLifecycleTests {
   @Test
   public void registrationAndDependentRootsRetainTheirContracts() {

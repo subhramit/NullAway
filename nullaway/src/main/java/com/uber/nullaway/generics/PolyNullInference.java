@@ -477,10 +477,11 @@ final class PolyNullInference {
     }
 
     /**
-     * Connects a structural PolyNull use to its ordinary variable without reading annotations from
-     * the recovered Java shape. Each qualifier occurrence gets a nominally typed projection: full
-     * bounds constrain its nullness, while qualifier-only constraints link it to the shared
-     * qualifier. A String and an Integer projection never acquire nominal bounds on each other.
+     * Connects a modeled PolyNull use to an ordinary inference variable. Each qualifier occurrence
+     * gets a fresh variable with the corresponding javac-inferred Java type; bounds determine its
+     * nullness, not javac's annotations. Nullness-only edges link it to the shared qualifier, so
+     * {@code String} and {@code Integer} occurrences do not impose Java subtype bounds on each
+     * other.
      */
     private void projectConstraint(
         Type variableType, Type modeledType, boolean local, boolean lower) {
@@ -501,9 +502,9 @@ final class PolyNullInference {
     }
 
     /**
-     * Replaces only modeled qualifier occurrences with fresh ordinary variables at the recovered
-     * nominal positions. Recovered annotations supply Java shapes only; actual bounds supply
-     * nullness evidence.
+     * Replaces modeled qualifier occurrences with fresh variables whose Java types come from the
+     * corresponding positions in {@code shape}. Passes these types as javac instantiations, so the
+     * delegate obtains nullness from bounds rather than from the supplied types' annotations.
      */
     private @Nullable Type projectQualifiers(
         Type modeled, Type shape, InferenceVariable projectionOwner) {

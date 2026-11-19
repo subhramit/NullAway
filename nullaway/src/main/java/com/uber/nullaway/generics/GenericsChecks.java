@@ -97,7 +97,10 @@ public final class GenericsChecks {
    */
   private interface InferenceResult {}
 
-  /** Annotation evidence, usable substitutions, and completed executable snapshots by site. */
+  /**
+   * Inferred types grouped by call or reference, with solution status, usable substitutions, and
+   * completed executable snapshots. Incomplete candidates remain available for compatibility checks.
+   */
   private record InferenceWithTypes(
       Solution solution,
       Map<Tree, Map<Element, Type>> typesBySite,
@@ -126,7 +129,7 @@ public final class GenericsChecks {
     }
   }
 
-  /** Indexes immutable site-scoped substitution views once, without changing certification. */
+  /** Groups inferred types by call or reference once, without changing their solution status. */
   private static Map<Tree, Map<Element, Type>> indexInferredTypesBySite(Solution solution) {
     Map<Tree, Map<Element, Type>> bySite = new LinkedHashMap<>();
     solution
@@ -149,7 +152,7 @@ public final class GenericsChecks {
     final IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts =
         new IdentityHashMap<>();
 
-    /** Retains site identity for completing fresh variables in executable and functional types. */
+    /** Maps each fresh symbol to its declared variable and site for later substitution. */
     void recordVariables(Tree site, Map<Element, Type.TypeVar> variables) {
       variables.forEach(
           (declaration, fresh) ->
@@ -173,11 +176,15 @@ public final class GenericsChecks {
    * Maps each call in an inference problem and each method reference whose checks depend on the
    * problem's inference variables to the problem's result. A method reference depends on them when
    * it has omitted type arguments to infer or when its ground target type mentions one of them. If
-   * a tree is absent, no inference result has been cached for that site.
+   * a tree is absent, no inference result has been cached for that site. Complete and partial
+   * results share this cache, but only complete, consistent variables supply full substitutions.
+   * Publication requires an outermost solve outside dataflow.
    */
   private final Map<Tree, InferenceResult> inferenceResultsBySite = new LinkedHashMap<>();
 
-  /** Final root contexts retained only when their inference inputs are independently reusable. */
+  /**
+   * Assignment targets retained for root calls whose inputs do not depend on enclosing inference.
+   */
   private final Map<Tree, CallAndContext> completedCallContexts = new LinkedHashMap<>();
 
   /** References currently being solved independently, guarding declaration-type resolution. */
@@ -310,7 +317,7 @@ public final class GenericsChecks {
       return allocatedType != null;
     }
 
-    /** Returns javac's instantiated executable signature before NullAway inference. */
+    /** Returns javac's instantiated signature, which may lack nested nullness annotations. */
     Type.MethodType attributedSignature() {
       return (allocatedType != null
               ? ((JCTree.JCNewClass) tree).constructorType
@@ -319,7 +326,9 @@ public final class GenericsChecks {
     }
   }
 
-  /** Resolves annotated receivers and explicit witnesses without inferring omitted variables. */
+  /**
+   * Substitutes receiver and explicit type arguments without caching types that may be unsolved.
+   */
   private ResolvedCall resolveCallSite(
       CallSiteInfo site,
       Symbol.MethodSymbol declaration,
@@ -1826,7 +1835,7 @@ public final class GenericsChecks {
   }
 
   /**
-   * Maps every owned fresh symbol to its site-specific solution, including enclosing local calls.
+   * Maps fresh symbols recorded for this problem's calls and references to their inferred types.
    */
   private Map<Element, Type> completedVariableSubstitutions(
       InferenceCacheState inputs, Solution solution) {
@@ -1842,8 +1851,9 @@ public final class GenericsChecks {
   }
 
   /**
-   * Completes chains of owned fresh variables without replacing stable caller type parameters.
-   * Cyclic or opaque chains remain symbolic and are rejected by publication eligibility checks.
+   * Substitutes chains of fresh variables created for this problem, leaving caller type parameters
+   * unchanged. The number of substitutions bounds the loop; any fresh variables remaining in a
+   * cycle or unresolved chain prevent the type from being cached.
    */
   private Type completeOwnedType(Type type, Map<Element, Type> substitutions, VisitorState state) {
     for (int i = 0; i < substitutions.size(); i++) {
@@ -2787,12 +2797,13 @@ public final class GenericsChecks {
   }
 
   /**
-   * Resolves a block-lambda var initializer on demand in the solver owning the local read.
+   * Resolves a block-lambda {@code var} initializer on demand in the current lambda's solver.
    *
-   * <p>Generic initializers retain symbolic result types, keeping dependencies on provisional
-   * lambda parameters in the same constraint graph. Seed the declaration type for reentrant
-   * dataflow reads; the completed symbolic type remains lambda-scoped and is never published.
-   * Scalar nullness is refined at each use rather than taken from the initializer.
+   * <p>Generic initializers retain unsolved result types so constraints involving lambda parameters
+   * stay in the same solver. Store the declaration type first to stop recursive dataflow reads of
+   * the local from resolving the initializer again. The resulting type is kept only while checking
+   * the lambda; the local's top-level nullness is refined at each use, not taken from its
+   * initializer.
    */
   private @Nullable Type getSymbolicLambdaVarLocalType(
       Symbol symbol,
@@ -3308,8 +3319,8 @@ public final class GenericsChecks {
         && expr instanceof IdentifierTree
         && lambdaVarLocalInference != null
         && lambdaVarLocalInference.types().containsKey(ASTHelpers.getSymbol(expr))) {
-      // A local read's scalar nullness must not constrain its initializer's symbolic root variable.
-      // Keep structural ownership, but override root nullness with the dataflow value at this use.
+      // Use dataflow nullness for this read without constraining the initializer's root nullness.
+      // Retain the inference variable so constraints on nested type arguments still reach it.
       return TypeSubstitutionUtils.typeWithAnnot(
           exprType,
           NullabilityUtil.nullnessToBool(refinedNullness)
@@ -3570,11 +3581,12 @@ public final class GenericsChecks {
   }
 
   /**
-   * Replaces an inner allocation's enclosing type with the enhanced instance viewed as the class
-   * declaring the inner type. Explicit qualifiers retain inherited annotations; inference without a
-   * qualifier can use the nearest lexical class supplying that outer instance.
+   * Replaces {@code type}'s enclosing type with the enclosing instance's annotated type, viewed as
+   * the class declaring the inner type. For {@code outer.new Inner()}, uses {@code outer}'s type;
+   * without a qualifier, uses the nearest lexical class supplying the enclosing instance.
    *
-   * @return the corrected type, or null for static allocations and unavailable or raw owner views
+   * @return the corrected type, or {@code null} if there is no enclosing class type or the
+   *     enclosing instance's type as the declaring class is unavailable or raw
    */
   private @Nullable Type withEnclosingTypeFromQualifier(
       Type type, NewClassTree newClassTree, VisitorState state, boolean calledFromDataflow) {
@@ -4353,7 +4365,7 @@ public final class GenericsChecks {
    * @param reference the generic method reference without explicit type arguments
    * @param targetType the final annotated target, or null if unavailable
    * @param state visitor state whose path ends at the reference
-   * @return the completed solution, or {@code null} if no final target is available or inference
+   * @return the inferred types, which may be incomplete, or {@code null} if inference cannot run or
    *     fails
    */
   private @Nullable InferenceWithTypes inferGenericMethodReferenceIndependently(
@@ -4881,7 +4893,7 @@ public final class GenericsChecks {
     return com.sun.tools.javac.util.List.from(types);
   }
 
-  /** Resolves the receiver and witnesses before substituting inferred arguments. */
+  /** Substitutes receiver and explicit type arguments before applying inferred type arguments. */
   private Type.MethodType getResolvedCallSignature(
       ExpressionTree tree,
       @Nullable TreePath path,
@@ -4892,9 +4904,9 @@ public final class GenericsChecks {
   }
 
   /**
-   * Substitutes site-scoped inferred arguments into a receiver- and witness-resolved signature.
-   * Method and class inference variables use the same path without inventing a quantified
-   * constructor signature. Existing partial and failed-result fallback policies are retained.
+   * Substitutes this call's inferred type arguments into a signature whose receiver and explicit
+   * type arguments have already been resolved. Uses javac's instantiated signature as a fallback
+   * for partial or failed inference, restoring nullness annotations where available.
    *
    * @param call the context-resolved executable description
    * @param path the path to the invocation tree, or null if not available
@@ -5008,7 +5020,7 @@ public final class GenericsChecks {
         }
       }
       if (result instanceof InferenceWithTypes successResult) {
-        // Retain the javac call-site shape with a diagnostic overlay for uncertified inference.
+        // Keep javac's type structure and copy inferred nullness for partial-result diagnostics.
         return modelResolvedSignature(
             call,
             TypeSubstitutionUtils.updateMethodTypeWithInferredTypes(
@@ -5298,7 +5310,9 @@ public final class GenericsChecks {
         calledFromDataflow);
   }
 
-  /** Applies ordinary models and then the site-owned PolyNull qualifier, without publishing it. */
+  /**
+   * Applies signature models, then this invocation's inferred PolyNull qualifier when available.
+   */
   private Type.MethodType modelResolvedSignature(
       ResolvedCall call,
       Type.MethodType signature,

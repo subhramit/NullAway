@@ -244,10 +244,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   }
 
   /**
-   * Detects authoritative supplied-bound changes, including annotations that javac's nominal
-   * isSameType comparison ignores. Detached peer variables can also carry restored root contracts
-   * under unchanged symbols. Neither nested nullable positions nor unknown shapes establish root
-   * permissiveness; the same root-bound reader used for validation decides that comparison.
+   * Compares a supplied bound with the declaration, including annotations ignored by javac's {@code
+   * isSameType}. Peer variables can have the same symbols but restored upper-bound nullness, so
+   * also compare whether each bound permits a nullable value at the top level.
    */
   private boolean hasSuppliedBoundChange(Type supplied, Type declared) {
     return !state.getTypes().isSameType(supplied, declared)
@@ -1372,9 +1371,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   }
 
   /**
-   * Structured bounds relevant to one inference variable. {@code declaredUpper} is a subset of
-   * {@code upper} retained separately so declaration violations can use a conservative diagnostic
-   * fallback without changing the established reporting site for contextual constraints.
+   * Lower and upper bounds reachable from one inference variable. {@code declaredUpper} contains
+   * the bounds in {@code upper} that come from type-parameter declarations, rather than assignment
+   * targets or call arguments. Keeping them separate allows declaration-bound violations to be
+   * diagnosed when a full substitution is unavailable.
    */
   private record StructuredBounds(List<Type> lower, List<Type> upper, List<Type> declaredUpper) {}
 
@@ -1417,7 +1417,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     }
   }
 
-  /** Corresponding evidence at one child position; the shape is never nullness evidence. */
+  /**
+   * Two lower-bound types at one position in javac's type structure, with the variance for
+   * comparison.
+   */
   private record LowerSlot(
       Type first, Type second, Type shape, LowerVariance variance, boolean compareRoot) {}
 
@@ -2472,7 +2475,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
         false);
   }
 
-  /** Resolves an inference variable's type while retaining explicit annotations on this use. */
+  /** Substitutes an occurrence's inferred type while preserving its explicit root annotations. */
   private @Nullable Type resolveInvariantOccurrence(Type occurrence) {
     InferenceVariable variable = inferenceVariableForStructure(occurrence);
     Type resolved = resolveInvariantVariable(variable);
@@ -2483,9 +2486,10 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   }
 
   /**
-   * Resolves acyclic comparison evidence using the same shaped resolver as final candidates. The
-   * legacy nominal annotation source is an explicitly uncertified fallback only when attribution
-   * supplied no shape; recursive or otherwise unknown evidence is never cached as a default.
+   * Resolves an acyclic variable for invariant comparison using the same resolver as final inferred
+   * types. Without a javac instantiation, falls back to {@link #structuredBound}; that fallback
+   * does not make the variable complete. Recursive or unresolved results are not cached as
+   * defaults.
    */
   private @Nullable Type resolveInvariantVariable(@Nullable InferenceVariable variable) {
     if (variable == null) {
