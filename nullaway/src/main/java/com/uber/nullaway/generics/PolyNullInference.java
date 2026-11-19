@@ -445,7 +445,7 @@ final class PolyNullInference {
                   || qualifierHandler.handle(sub, sup, local));
     }
 
-    /** Returns the established scalar proof without treating candidate shapes as facts. */
+    /** Returns source support for top-level nullness, not for annotations on candidate types. */
     @Override
     public SourceSupport nullnessSupport(InferenceVariable variable) {
       SourceSupport support = forcedSupports.get(variable);
@@ -772,7 +772,8 @@ final class PolyNullInference {
     }
 
     /**
-     * Alternates Java type solving and qualifier propagation until neither adds a forced qualifier.
+     * Alternates Java type solving and qualifier propagation until forced qualifiers and their
+     * source support stop changing.
      */
     @Override
     public Solution solve() {

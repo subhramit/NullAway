@@ -52,7 +52,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   /** Explicit source context, scoped around direct and derived constraint generation. */
   private List<SourceOrigin> currentOrigins = List.of();
 
-  /** One canonical proof scope for all direct, derived, and cyclic evidence in this solver. */
+  /**
+   * Shares canonical source-support nodes across all constraints in this solver, including cycles.
+   */
   private final SourceSupport.Factory sourceSupports = new SourceSupport.Factory();
 
   private SourceSupport currentSupport = sourceSupports.conjunction(List.of());
@@ -81,7 +83,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
 
   private final Set<LowerConflictKey> lowerConflictKeys = new LinkedHashSet<>();
 
-  /** Deduplicates semantic proofs without using projected types as diagnostic source identities. */
+  /**
+   * Identifies a conflict by its variable, bound fingerprints, and javac-inferred type structure.
+   */
   private record LowerConflictKey(
       InferenceVariable variable, String first, String second, String shape) {}
 
@@ -449,7 +453,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     }
   }
 
-  /** Combines independent derivation premises without losing origin order or ownership. */
+  /** Combines diagnostic origin context without changing order or receiving sites. */
   private static List<SourceOrigin> combinedOrigins(
       List<SourceOrigin> first, List<SourceOrigin> second) {
     Set<SourceOrigin> origins = new LinkedHashSet<>(first);

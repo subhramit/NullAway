@@ -2166,9 +2166,9 @@ public final class GenericsChecks {
   }
 
   /**
-   * Tests one required premise using conflict facts and the original result template, independently
-   * of diagnostic history. Support alternatives, not flattened transitive context, determine which
-   * premises are required; a site's own conflict does not invalidate its originating evidence.
+   * Checks whether a source expression's result remains usable after lower-bound conflicts. The
+   * receiving call itself remains usable here; other calls are checked against their original
+   * declared result type, independently of which diagnostics have already been reported.
    */
   private boolean isAvailableConflictSource(
       SourceOrigin origin, Tree receivingSite, Map<Tree, InferenceWithTypes> outcomes) {
@@ -2180,7 +2180,7 @@ public final class GenericsChecks {
     return sourceOutcome == null || !hasUnavailableLowerResult(sourceSite, sourceOutcome);
   }
 
-  /** Selects a source only from the chosen proof, preferring the receiving call's argument. */
+  /** Selects an origin from the chosen support, preferring one whose ownerSite is {@code site}. */
   private @Nullable SourceOrigin sourceAtSite(List<SourceOrigin> support, Tree site) {
     for (SourceOrigin origin : support) {
       if (origin.ownerSite().equals(site)) {
@@ -2191,8 +2191,9 @@ public final class GenericsChecks {
   }
 
   /**
-   * Reports the selected available proofs, retaining source-less fallback without consulting
-   * flattened context or recovering sources from the AST.
+   * Reports conflicting bounds using the selected source combinations. Prefers sources received by
+   * the conflicting call over transitive sources from nested calls. A bound needing no source is
+   * displayed using its bound type. If neither bound has a source, reports at the call site.
    */
   private void reportLowerBoundConflict(
       LowerBoundConflict conflict,
@@ -2258,7 +2259,10 @@ public final class GenericsChecks {
     return hasUnavailableLowerResult(site, outcome);
   }
 
-  /** Reads failed-result availability from the exact declared template and originating facts. */
+  /**
+   * Returns whether the original result is a bare type variable whose lower-bound conflict needs
+   * a direct diagnostic. Fixed result structure and explicit annotations remain checkable.
+   */
   private boolean hasUnavailableLowerResult(Tree site, InferenceWithTypes outcome) {
     ResolvedCall call = outcome.diagnosticCalls.get(site);
     return call != null
@@ -2272,8 +2276,9 @@ public final class GenericsChecks {
   }
 
   /**
-   * Selects unavailable whole-variable arguments once per call. Fixed annotations, array dimensions,
-   * and unrelated or mixed parameter positions remain independently checkable.
+   * Selects arguments whose formal is a bare type variable with a lower-bound conflict requiring
+   * a direct diagnostic, once per call. Annotated uses, arrays, and unrelated or mixed parameter
+   * positions remain independently checkable.
    */
   private Set<ExpressionTree> unavailableLowerArguments(Tree site) {
     InferenceWithTypes outcome = diagnosticInferenceOutcome(site);
