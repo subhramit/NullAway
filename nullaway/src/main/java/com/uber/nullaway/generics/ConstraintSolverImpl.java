@@ -129,7 +129,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
 
   /** Per-variable state (nullability, sub-/supertype edges). */
   private static final class VarState {
-    /** Whether the effective upper bound permits nullable instantiations and wildcard bounds. */
+    /** Whether the effective upper bound permits nullable root constraints and wildcard actuals. */
     final boolean nullableAllowed;
 
     NullnessState nullness = NullnessState.UNKNOWN;
@@ -170,7 +170,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
 
     final Map<String, BoundEvidence> lowerBoundEvidence = new LinkedHashMap<>();
 
-    /** Fixed lower uses that constrain this variable's root, not an annotated projection of it. */
+    /**
+     * Fixed type-variable lowers on this root, excluding annotated target uses like @Nullable E.
+     */
     final Map<String, Type> rootFixedLowerBounds = new LinkedHashMap<>();
 
     /** Fixed type-variable lower uses retained as declaration-diagnostic provenance. */
@@ -1422,14 +1424,16 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   }
 
   /**
-   * Checks wildcard obligations only after all calls have contributed their lower bounds. Root
-   * evidence propagates once along scalar edges, not structural edges that ignore projections.
+   * Checks wildcard obligations after nested calls contribute their lower bounds: {@code Box<T>}
+   * for {@code T extends @Nullable Object} cannot fit {@code Box<? extends U>} when U excludes
+   * null. Root evidence propagates once along scalar edges, not structural edges that ignore
+   * projections.
    */
   private void constrainNonNullWildcardRequirements() {
     if (nonNullWildcardRequirements.isEmpty()) {
       return;
     }
-    Map<Type, Boolean> nullableBounds = new IdentityHashMap<>();
+    IdentityHashMap<Type, Boolean> nullableBounds = new IdentityHashMap<>();
     Set<InferenceVariable> nullableVariables = new LinkedHashSet<>();
     Deque<InferenceVariable> work = new ArrayDeque<>();
     for (Map.Entry<InferenceVariable, VarState> entry : vars.entrySet()) {
@@ -1474,9 +1478,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   }
 
   /**
-   * Reads explicit nullable contracts, not unmarked defaults. Root projections take precedence;
-   * all intersection components must permit null. Each bound is examined once per solve, and a
-   * cycle contributes no new evidence.
+   * Reads explicit or library-modeled nullable contracts, not unmarked defaults. An explicit
+   * {@code @NonNull T} overrides its bound; all intersection components must permit null. Completed
+   * bounds are memoized per solve, and a cycle contributes no new evidence.
    */
   private boolean explicitlyNullableBound(
       Type type, Set<Element> visiting, Map<Type, Boolean> nullableBounds) {

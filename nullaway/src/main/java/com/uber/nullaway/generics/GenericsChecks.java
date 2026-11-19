@@ -64,7 +64,6 @@ import com.uber.nullaway.generics.ConstraintSolver.BoundEvidence;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
 import com.uber.nullaway.generics.ConstraintSolver.LowerBoundConflict;
 import com.uber.nullaway.generics.ConstraintSolver.NestedUpperBoundViolationException;
-import com.uber.nullaway.generics.ConstraintSolver.NonNullWildcardBoundViolationException;
 import com.uber.nullaway.generics.ConstraintSolver.Solution;
 import com.uber.nullaway.generics.ConstraintSolver.SourceOrigin;
 import com.uber.nullaway.generics.ConstraintSolver.UnsatisfiableConstraintsException;
@@ -1899,14 +1898,15 @@ public final class GenericsChecks {
           cacheResult,
           true);
     } catch (UnsatisfiableConstraintsException failure) {
-      Tree site = failure.getInferenceSite() != null ? failure.getInferenceSite() : callTree;
+      Tree reportedSite = failure.getInferenceSite();
+      Tree inferenceSite = reportedSite != null ? reportedSite : callTree;
       reportInferenceFailure(
-          site,
+          inferenceSite,
           inferenceFailureMessage(failure, inferenceCacheState.polyNullContexts),
           state,
           calledFromDataflow);
       return cacheInferenceFailure(
-          sitesSharingInferenceFailure(inferenceCacheState, callTree, failure.getInferenceSite()),
+          sitesSharingInferenceFailure(inferenceCacheState, callTree, inferenceSite),
           cacheResult,
           false);
     } finally {

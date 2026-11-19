@@ -541,7 +541,6 @@ public class StructuredBoundsTests {
             }
             """)
         .doTest();
-
   }
 
   /** Checks candidate annotations and the status preventing unsafe full-type publication. */
@@ -1407,7 +1406,9 @@ public class StructuredBoundsTests {
     }
 
     /**
-     * Checks capture-converted actuals against fresh wildcard targets using fixed caller bounds.
+     * Checks captured {@code Box<? extends T>} against {@code Box<? extends U>}, where T is fixed
+     * and U is inferred. Only an unannotated T with a nullable bound and a non-null-bounded U
+     * fails.
      */
     private static void checkCapturedWildcard(
         MethodTree tree,
