@@ -141,6 +141,26 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
               <T> void lowerEvidenceEnclosingConflict(Box<Outer<String>.Inner> shape,
                   Box<Outer<?>.Inner> opaque, Box<Outer<String>.Inner> first,
                   Box<Outer<@Nullable String>.Inner> conflict) {}
+              <T, S extends java.util.AbstractList<String> & java.io.Serializable & Cloneable>
+                  void lowerEvidenceIntersectionConflict(S shape,
+                      java.util.ArrayList<@Nullable String> first, java.util.LinkedList<String> second) {}
+              <T, S extends java.util.AbstractList<String> & java.io.Serializable & Cloneable>
+                  void lowerEvidenceIntersectionReverseConflict(S shape,
+                      java.util.LinkedList<String> first, java.util.ArrayList<@Nullable String> second) {}
+              <T, S extends java.util.AbstractList<String> & java.io.Serializable & Cloneable>
+                  void lowerEvidenceIntersectionThreeConflict(S shape,
+                      java.util.ArrayList<String> first, java.util.LinkedList<String> agreeing,
+                      java.util.Vector<@Nullable String> conflict) {}
+              <T, S extends java.util.AbstractList<String> & java.io.Serializable & Cloneable>
+                  void lowerEvidenceIntersectionVariantConflict(S shape,
+                      java.util.ArrayList<String> first, java.util.ArrayList<@Nullable String> conflict,
+                      java.util.LinkedList<String> later) {}
+              <T, S extends java.util.AbstractList<String> & java.io.Serializable & Cloneable>
+                  void lowerEvidenceIntersectionArrayConflict(S[] shape,
+                      java.util.ArrayList<@Nullable String>[] first, java.util.LinkedList<String>[] second) {}
+              <T, S extends java.util.AbstractList<String> & java.io.Serializable & Cloneable>
+                  void lowerEvidenceIntersectionConsistent(S shape,
+                      java.util.ArrayList<String> first, java.util.LinkedList<String> second) {}
             }
             """)
         .doTest();
@@ -473,6 +493,17 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver) {
       Element declaration = method.getTypeParameters().head;
       Type shape = method.getParameters().head.type;
+      if (tree.getName().toString().startsWith("lowerEvidenceIntersection")) {
+        // S is a fixture marker for an intersection, which cannot be written as a parameter type.
+        if (shape instanceof Type.ArrayType array) {
+          Type component = ((Type.TypeVar) array.elemtype).getUpperBound();
+          assertThat(component).isInstanceOf(Type.IntersectionClassType.class);
+          shape = TypeMetadataBuilder.TYPE_METADATA_BUILDER.createArrayType(array, component);
+        } else {
+          shape = ((Type.TypeVar) shape).getUpperBound();
+          assertThat(shape).isInstanceOf(Type.IntersectionClassType.class);
+        }
+      }
       var fresh =
           solver.registerInferenceVariables(tree, List.of(declaration), Map.of(declaration, shape));
       List<Type> lowers = new ArrayList<>();
@@ -519,11 +550,24 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         assertThat(fact.first().origins()).isNotEmpty();
         assertThat(fact.second().origins()).isNotEmpty();
         assertThat(fact.first().availableSupport(origin -> origin.ownerSite() == tree)).isPresent();
-        assertThat(fact.second().availableSupport(origin -> origin.ownerSite() == tree)).isPresent();
+        assertThat(fact.second().availableSupport(origin -> origin.ownerSite() == tree))
+            .isPresent();
+        if (tree.getName().contentEquals("lowerEvidenceIntersectionThreeConflict")) {
+          assertThat(fact.first().type()).isSameInstanceAs(lowers.get(0));
+          assertThat(fact.second().type()).isSameInstanceAs(lowers.get(2));
+        }
+        if (tree.getName().contentEquals("lowerEvidenceIntersectionVariantConflict")) {
+          assertThat(
+                  result.lowerConflicts().stream()
+                      .map(
+                          candidate -> List.of(candidate.first().type(), candidate.second().type()))
+                      .toList())
+              .contains(List.of(lowers.get(1), lowers.get(2)));
+        }
       }
     }
 
-    /** Runs the actual final-consistency entry point without counting setup or source discovery. */
+    /** Runs the live provenance-aware traversal while retaining the supplied consistency status. */
     private static void validateMaterializedLowers(
         ConstraintSolver solver,
         InferenceVariable variable,
@@ -531,15 +575,30 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         Type shape,
         Set<InferenceVariable> inconsistent) {
       try {
+        Class<?> varianceClass = StructuredBoundsTests.nestedSolverType("LowerVariance");
+        Object covariance =
+            java.util.Arrays.stream(varianceClass.getEnumConstants())
+                .filter(value -> ((Enum<?>) value).name().equals("COVARIANT"))
+                .findFirst()
+                .orElseThrow();
         var method =
             ConstraintSolverImpl.class.getDeclaredMethod(
-                "validateLowerAnnotationsAtShape",
+                "validateLowerEvidenceAtShape",
                 InferenceVariable.class,
                 List.class,
                 Type.class,
+                varianceClass,
+                boolean.class,
                 Set.class);
         method.setAccessible(true);
-        method.invoke(solver, variable, lowers, shape, inconsistent);
+        method.invoke(
+            solver,
+            variable,
+            StructuredBoundsTests.lowerEvidence(solver, lowers),
+            shape,
+            covariance,
+            false,
+            inconsistent);
       } catch (InvocationTargetException failure) {
         if (failure.getCause() instanceof AssertionError assertion) {
           throw assertion;

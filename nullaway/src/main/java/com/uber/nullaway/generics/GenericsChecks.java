@@ -103,7 +103,8 @@ public final class GenericsChecks {
   /**
    * Inferred types grouped by call or reference, with solution status, usable substitutions, and
    * completed executable snapshots. Incomplete candidates remain available for compatibility
-   * checks.
+   * checks; diagnostic result views retain available lower joins without certifying failed
+   * inference.
    */
   private record InferenceWithTypes(
       Solution solution,
@@ -111,6 +112,7 @@ public final class GenericsChecks {
       Map<Tree, Map<Element, Type>> substitutionsBySite,
       Map<Tree, ResolvedCall> calls,
       Map<Tree, ResolvedCall> diagnosticCalls,
+      Map<Tree, Type> diagnosticResults,
       Map<MethodInvocationTree, Nullness> polyNullnessByInvocation)
       implements InferenceResult {
     /** Global solution status; a partial problem can still contain completed call snapshots. */
@@ -1771,15 +1773,19 @@ public final class GenericsChecks {
             config);
       }
     }
+    Type diagnosticResult =
+        result instanceof InferenceWithTypes typed ? typed.diagnosticResults().get(callTree) : null;
     Type inferredType =
         inferenceCall.site.fixedResult
             ? inferenceCall.resultTemplate
-            : TypeSubstitutionUtils.updateTypeWithInferredNullability(
-                inferenceCall.site.attributedResult,
-                inferenceCall.resultTemplate,
-                typeVarNullability,
-                state,
-                config);
+            : diagnosticResult != null
+                ? diagnosticResult
+                : TypeSubstitutionUtils.updateTypeWithInferredNullability(
+                    inferenceCall.site.attributedResult,
+                    inferenceCall.resultTemplate,
+                    typeVarNullability,
+                    state,
+                    config);
     if (callTree instanceof MethodInvocationTree invocation
         && result instanceof InferenceWithTypes withTypes) {
       Nullness polyNullness = withTypes.polyNullnessByInvocation().get(invocation);
@@ -1808,6 +1814,7 @@ public final class GenericsChecks {
    * @param calledFromDataflow true if this inference is being done as part of dataflow analysis
    * @return complete or partial typed evidence, or the sites sharing a failed inference problem
    */
+  @SuppressWarnings("ReferenceEquality") // Replace only entries belonging to this exact outcome.
   private InferenceResult runInferenceForCall(
       VisitorState state,
       @Nullable TreePath path,
@@ -1861,6 +1868,27 @@ public final class GenericsChecks {
         }
         Map<Element, Type> completedVariables =
             completedVariableSubstitutions(inferenceCacheState, result.solution());
+        if (!result.complete()) {
+          Map<Tree, Type> diagnosticResults =
+              diagnosticLowerResults(result, inferenceCacheState, completedVariables, state);
+          if (!diagnosticResults.isEmpty()) {
+            InferenceWithTypes previous = result;
+            result =
+                new InferenceWithTypes(
+                    previous.solution(),
+                    previous.typesBySite(),
+                    previous.substitutionsBySite(),
+                    previous.calls(),
+                    previous.diagnosticCalls(),
+                    diagnosticResults,
+                    previous.polyNullnessByInvocation());
+            for (Tree site : inferenceCacheState.allInferenceSites) {
+              if (inferenceResultsBySite.get(site) == previous) {
+                inferenceResultsBySite.put(site, result);
+              }
+            }
+          }
+        }
         certifiedPolyTargets(inferenceCacheState, result, completedVariables, state)
             .forEach(
                 (expression, target) -> {
@@ -2075,6 +2103,7 @@ public final class GenericsChecks {
         Map.copyOf(fullBySite),
         Map.copyOf(calls),
         solution.isComplete() ? Map.of() : Map.copyOf(inputs.calls),
+        Map.of(),
         Map.copyOf(polyNullness));
   }
 
@@ -2103,8 +2132,106 @@ public final class GenericsChecks {
   }
 
   /**
-   * Reports available source proofs after all eligible outcomes have entered the unified cache.
-   * A retained outcome supplies both types and availability; speculative solves cannot alter either.
+   * Indexes available lower-join results for compatibility checks only. Unlike completed snapshots,
+   * these views may describe an upper-context mismatch. They never replace parameter contracts,
+   * enter certified substitutions, or become completed executable/functional targets.
+   */
+  @SuppressWarnings("ReferenceEquality") // Only build views for this retained outcome.
+  private Map<Tree, Type> diagnosticLowerResults(
+      InferenceWithTypes outcome,
+      InferenceCacheState inputs,
+      Map<Element, Type> owned,
+      VisitorState state) {
+    Map<Tree, InferenceWithTypes> sources = new LinkedHashMap<>();
+    for (Tree site : inputs.allInferenceSites) {
+      InferenceWithTypes source = diagnosticInferenceOutcome(site);
+      if (source != null) {
+        sources.put(site, source);
+      }
+    }
+    Map<Tree, Set<Element>> unavailable = new LinkedHashMap<>();
+    outcome
+        .solution()
+        .incompleteVariables()
+        .forEach(
+            variable ->
+                unavailable
+                    .computeIfAbsent(variable.site(), unused -> new LinkedHashSet<>())
+                    .add(variable.typeVariable()));
+    for (LowerBoundConflict conflict : outcome.solution().lowerConflicts()) {
+      Tree site = conflict.variable().site();
+      if (usesDirectConflictDiagnostic(conflict)
+          || conflict
+              .first()
+              .availableSupport(origin -> isAvailableConflictSource(origin, site, sources))
+              .isEmpty()
+          || conflict
+              .second()
+              .availableSupport(origin -> isAvailableConflictSource(origin, site, sources))
+              .isEmpty()) {
+        unavailable
+            .computeIfAbsent(site, unused -> new LinkedHashSet<>())
+            .add(conflict.variable().typeVariable());
+      }
+    }
+    Set<Element> unavailableReceivers = new LinkedHashSet<>();
+    inputs.ownedVariables.forEach(
+        (symbol, variable) -> {
+          if (outcome.solution().incompleteVariables().contains(variable)
+              || outcome.solution().inconsistentVariables().contains(variable)) {
+            unavailableReceivers.add(symbol);
+          }
+        });
+    Map<Tree, Type> results = new LinkedHashMap<>();
+    outcome
+        .diagnosticCalls()
+        .forEach(
+            (site, original) -> {
+              if (inferenceResultsBySite.get(site) != outcome
+                  || outcome.calls().containsKey(site)
+                  || (original.receiverType != null
+                      && usesAnyTypeVariable(original.receiverType, unavailableReceivers))) {
+                return;
+              }
+              Set<Element> blocked = unavailable.getOrDefault(site, Set.of());
+              Map<Element, Type> candidates = outcome.inferredTypesForSite(site);
+              Map<Element, Type> available = new LinkedHashMap<>();
+              Set<Element> remaining = new LinkedHashSet<>(original.site.declaredTypeParameters);
+              if (!usesAnyTypeVariable(original.resultTemplate, remaining)) {
+                return;
+              }
+              for (Element variable : original.site.declaredTypeParameters) {
+                Type candidate = candidates.get(variable);
+                if (!blocked.contains(variable)
+                    && candidate != null
+                    && !containsPendingInferenceVariables(candidate, new IdentityHashMap<>())) {
+                  available.put(variable, candidate);
+                  remaining.remove(variable);
+                }
+              }
+              // A failed variable inside an array or another wrapper must not erase that wrapper's
+              // fixed annotations. Keep the existing overlay when the full result is not available.
+              if (usesAnyTypeVariable(original.resultTemplate, remaining)) {
+                return;
+              }
+              Type result =
+                  original.receiverType == null
+                      ? completeOwnedType(
+                          TypeSubstitutionUtils.substituteTypeVariables(
+                              original.resultTemplate, available, state.getTypes(), config),
+                          owned,
+                          state)
+                      : completeCallSnapshot(original, available, owned, state).resultTemplate;
+              if (!containsPendingInferenceVariables(result, new IdentityHashMap<>())) {
+                results.put(site, result);
+              }
+            });
+    return Map.copyOf(results);
+  }
+
+  /**
+   * Reports available source proofs after all eligible outcomes have entered the unified cache. A
+   * retained outcome supplies both types and availability; speculative solves cannot alter either.
    */
   @SuppressWarnings("ReferenceEquality") // Availability belongs to this exact cached outcome.
   private void reportAvailableLowerConflicts(Set<Tree> sites, VisitorState state) {
@@ -2115,8 +2242,7 @@ public final class GenericsChecks {
         outcomes.put(site, outcome);
       }
     }
-    Set<InferenceWithTypes> seen =
-        java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    Set<InferenceWithTypes> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     for (InferenceWithTypes outcome : outcomes.values()) {
       if (!seen.add(outcome)) {
         continue;
@@ -2125,11 +2251,17 @@ public final class GenericsChecks {
         if (outcomes.get(conflict.variable().site()) == outcome
             && usesDirectConflictDiagnostic(conflict)) {
           Optional<List<SourceOrigin>> first =
-              conflict.first().availableSupport(
-                  origin -> isAvailableConflictSource(origin, conflict.variable().site(), outcomes));
+              conflict
+                  .first()
+                  .availableSupport(
+                      origin ->
+                          isAvailableConflictSource(origin, conflict.variable().site(), outcomes));
           Optional<List<SourceOrigin>> second =
-              conflict.second().availableSupport(
-                  origin -> isAvailableConflictSource(origin, conflict.variable().site(), outcomes));
+              conflict
+                  .second()
+                  .availableSupport(
+                      origin ->
+                          isAvailableConflictSource(origin, conflict.variable().site(), outcomes));
           if (first.isPresent() && second.isPresent()) {
             reportLowerBoundConflict(conflict, first.get(), second.get(), state);
           }
@@ -2168,7 +2300,8 @@ public final class GenericsChecks {
   /**
    * Checks whether a source expression's result remains usable after lower-bound conflicts. The
    * receiving call itself remains usable here; other calls are checked against their original
-   * declared result type, independently of which diagnostics have already been reported.
+   * declared result type, independently of reporting history. A deferred lambda call may not have
+   * published types yet, but its conflict facts remain available in the containing cached outcome.
    */
   private boolean isAvailableConflictSource(
       SourceOrigin origin, Tree receivingSite, Map<Tree, InferenceWithTypes> outcomes) {
@@ -2177,6 +2310,11 @@ public final class GenericsChecks {
       return true;
     }
     InferenceWithTypes sourceOutcome = outcomes.get(sourceSite);
+    if (sourceOutcome == null && !inferenceResultsBySite.containsKey(sourceSite)) {
+      // Use facts, not provisional types, for a nested call withheld from publication. Never
+      // replace a source's own cached outcome with evidence from its receiving inference problem.
+      sourceOutcome = outcomes.get(receivingSite);
+    }
     return sourceOutcome == null || !hasUnavailableLowerResult(sourceSite, sourceOutcome);
   }
 
@@ -2260,8 +2398,8 @@ public final class GenericsChecks {
   }
 
   /**
-   * Returns whether the original result is a bare type variable whose lower-bound conflict needs
-   * a direct diagnostic. Fixed result structure and explicit annotations remain checkable.
+   * Returns whether the original result is a bare type variable whose lower-bound conflict needs a
+   * direct diagnostic. Fixed result structure and explicit annotations remain checkable.
    */
   private boolean hasUnavailableLowerResult(Tree site, InferenceWithTypes outcome) {
     ResolvedCall call = outcome.diagnosticCalls.get(site);
@@ -2276,8 +2414,8 @@ public final class GenericsChecks {
   }
 
   /**
-   * Selects arguments whose formal is a bare type variable with a lower-bound conflict requiring
-   * a direct diagnostic, once per call. Annotated uses, arrays, and unrelated or mixed parameter
+   * Selects arguments whose formal is a bare type variable with a lower-bound conflict requiring a
+   * direct diagnostic, once per call. Annotated uses, arrays, and unrelated or mixed parameter
    * positions remain independently checkable.
    */
   private Set<ExpressionTree> unavailableLowerArguments(Tree site) {
@@ -5588,6 +5726,17 @@ public final class GenericsChecks {
                 successResult.inferredTypesForSite(invocationTree),
                 state,
                 config);
+        Type diagnosticResult = successResult.diagnosticResults().get(invocationTree);
+        if (!call.site.returnsAllocation() && diagnosticResult != null) {
+          // Parameters retain their contextual view; only the result needs the available lower
+          // join instead of javac's target-derived capture. This signature is not published.
+          diagnosticSignature =
+              new Type.MethodType(
+                  diagnosticSignature.argtypes,
+                  diagnosticResult,
+                  diagnosticSignature.thrown,
+                  diagnosticSignature.tsym);
+        }
         return modelResolvedSignature(
             call, diagnosticSignature, result, path, state, calledFromDataflow);
       } else {

@@ -18,7 +18,10 @@ import com.sun.tools.javac.code.BoundKind;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Type;
 import com.uber.nullaway.NullAway;
+import com.uber.nullaway.generics.ConstraintSolver.BoundEvidence;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
+import com.uber.nullaway.generics.ConstraintSolver.SourceOrigin;
+import com.uber.nullaway.generics.ConstraintSolver.SourceSupport;
 import java.lang.reflect.InvocationTargetException;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
@@ -142,6 +145,58 @@ public class StructuredBoundsTests {
                   void knownNullableWildcardRoot(
                       @Nullable List<? extends String> evidence,
                       @Nullable List<? extends @Nullable String> provisional) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void capturedWildcardJoinsKeepVarianceDespiteContextualUpperConflicts() {
+    CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.*;
+            import org.jspecify.annotations.*;
+            @NullMarked class Test {
+              <T extends @Nullable Object> void diagnosticJoinSuper(
+                  List<? super @Nullable String> shape,
+                  ArrayList<? super @Nullable String> first, LinkedList<? super String> second,
+                  List<? super @Nullable String> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureSuper(
+                  List<? super @Nullable String> shape,
+                  ArrayList<? super @Nullable String> first, LinkedList<? super String> second,
+                  List<? super @Nullable String> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureSuperReverse(
+                  List<? super @Nullable String> shape,
+                  LinkedList<? super String> first, ArrayList<? super @Nullable String> second,
+                  List<? super @Nullable String> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureExtends(
+                  List<? extends String> shape,
+                  ArrayList<? extends @Nullable String> first, LinkedList<? extends String> second,
+                  List<? extends String> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureExtendsReverse(
+                  List<? extends String> shape,
+                  LinkedList<? extends String> first, ArrayList<? extends @Nullable String> second,
+                  List<? extends String> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureThreeSuper(
+                  List<? super @Nullable String> shape,
+                  ArrayList<? super @Nullable String> first, LinkedList<? super @Nullable String> second,
+                  Vector<? super String> third, List<? super @Nullable String> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureArraySuper(
+                  List<? super @Nullable String[][]> shape,
+                  ArrayList<? super @Nullable String[][]> first,
+                  LinkedList<? super String[] @Nullable []> second,
+                  List<? super @Nullable String[][]> upper) {}
+              <T extends @Nullable Object> void diagnosticJoinCaptureConcrete(
+                  Collection<? extends String> shape,
+                  List<? extends @Nullable String> first, Set<String> second,
+                  Collection<? extends String> upper) {}
+              <T extends @Nullable Object>
+                  void diagnosticJoinCaptureIntersectionSuper(
+                      AbstractList<? super @Nullable String> shape,
+                      ArrayList<? super @Nullable String> first, LinkedList<? super String> second,
+                      List<? super @Nullable String> upper) {}
             }
             """)
         .doTest();
@@ -336,6 +391,7 @@ public class StructuredBoundsTests {
             class Test {
               <T> void guardOverlaidMergeReentry(String[] array) {}
               <T> void guardSharedLowerSlotsReentry(String[] array) {}
+              <T> void guardWildcardOverlayReentry(String[] array) {}
               <T> void guardStructuredKeyReentry(String[] array) {}
             }
             """)
@@ -426,6 +482,44 @@ public class StructuredBoundsTests {
         .doTest();
   }
 
+  /** Constructs real lower evidence with the proof and diagnostic context of the current scope. */
+  static java.util.List<Object> lowerEvidence(
+      ConstraintSolver solver, java.util.List<Type> lowers) {
+    try {
+      var constructor =
+          nestedSolverType("LowerEvidence").getDeclaredConstructor(Type.class, BoundEvidence.class);
+      constructor.setAccessible(true);
+      var originsField = ConstraintSolverImpl.class.getDeclaredField("currentOrigins");
+      originsField.setAccessible(true);
+      @SuppressWarnings("unchecked")
+      java.util.List<SourceOrigin> origins =
+          (java.util.List<SourceOrigin>) originsField.get(solver);
+      var supportField = ConstraintSolverImpl.class.getDeclaredField("currentSupport");
+      supportField.setAccessible(true);
+      SourceSupport support = (SourceSupport) supportField.get(solver);
+      var evidence = new java.util.ArrayList<Object>();
+      for (Type lower : lowers) {
+        evidence.add(constructor.newInstance(lower, new BoundEvidence(lower, origins, support)));
+      }
+      return evidence;
+    } catch (InvocationTargetException failure) {
+      if (failure.getCause() instanceof Error error) {
+        throw error;
+      }
+      throw new AssertionError("Cannot construct lower evidence", failure.getCause());
+    } catch (ReflectiveOperationException failure) {
+      throw new LinkageError("Cannot construct lower evidence", failure);
+    }
+  }
+
+  /** Finds a private solver record or enum without changing production visibility. */
+  static Class<?> nestedSolverType(String name) {
+    return java.util.Arrays.stream(ConstraintSolverImpl.class.getDeclaredClasses())
+        .filter(type -> type.getSimpleName().equals(name))
+        .findFirst()
+        .orElseThrow(() -> new LinkageError("Missing solver type " + name));
+  }
+
   /** Checks candidate annotations and the status preventing unsafe full-type publication. */
   @BugPattern(summary = "Checks full-type bounds and scalar fallback", severity = SUGGESTION)
   public static final class BoundsChecker extends BugChecker
@@ -458,6 +552,10 @@ public class StructuredBoundsTests {
                       "NullAway:HandleWildcardGenerics", "true")));
       ConstraintSolver solver = new ConstraintSolverImpl(analysis.getConfig(), state, analysis);
       String rule = tree.getName().toString();
+      if (rule.startsWith("diagnosticJoin")) {
+        checkDiagnosticWildcardJoin(tree, method, solver, state, analysis);
+        return NO_MATCH;
+      }
       if (rule.startsWith("fallback")) {
         checkUnshapedLowerMerge(tree, method, solver, state, analysis);
         return NO_MATCH;
@@ -751,14 +849,7 @@ public class StructuredBoundsTests {
         for (Symbol.VarSymbol parameter : method.getParameters().tail) {
           lowers.add(parameter.type);
         }
-        invokeSolver(
-            solver,
-            "validateLowerAnnotationsAtShape",
-            new Class<?>[] {InferenceVariable.class, java.util.List.class, Type.class, Set.class},
-            target,
-            lowers,
-            candidate,
-            inconsistent);
+        validateLowerEvidence(solver, target, lowers, candidate, inconsistent);
       } else {
         for (Symbol.VarSymbol parameter : method.getParameters().tail) {
           if (hasRole(parameter, "lower")) {
@@ -784,6 +875,65 @@ public class StructuredBoundsTests {
       assertWithMessage("%s inconsistent variables", name)
           .that(inconsistent)
           .containsExactlyElementsIn(violated ? Set.of(target) : Set.of());
+    }
+
+    /**
+     * Separates a valid lower join from a contradictory target, including captured source slots.
+     */
+    private static void checkDiagnosticWildcardJoin(
+        MethodTree tree,
+        Symbol.MethodSymbol method,
+        ConstraintSolver solver,
+        VisitorState state,
+        NullAway analysis) {
+      Element declaration = method.getTypeParameters().head;
+      Type shape = method.getParameters().head.type;
+      if (tree.getName().toString().contains("Intersection")) {
+        // A source-level intersection bound involving a super wildcard triggers a javac capture
+        // error while checking inherited subList signatures. Build the attributed shape directly.
+        shape =
+            state
+                .getTypes()
+                .makeIntersectionType(
+                    com.sun.tools.javac.util.List.of(
+                        shape,
+                        state.getSymtab().serializableType,
+                        state.getSymtab().cloneableType));
+        assertThat(shape).isInstanceOf(Type.IntersectionClassType.class);
+      }
+      Type fresh =
+          solver
+              .registerInferenceVariables(
+                  tree, java.util.List.of(declaration), Map.of(declaration, shape))
+              .get(declaration);
+      for (int index = 1; index < method.getParameters().size() - 1; index++) {
+        Type lower = method.getParameters().get(index).type;
+        if (tree.getName().toString().contains("Capture")) {
+          lower = state.getTypes().capture(lower);
+        }
+        solver.addSubtypeConstraint(lower, fresh, false);
+      }
+      Type upper = method.getParameters().last().type;
+      solver.addSubtypeConstraint(fresh, upper, true);
+      ConstraintSolver.Solution result = solver.solve();
+      InferenceVariable target = new InferenceVariable(declaration, tree);
+      assertThat(result.incompleteVariables()).doesNotContain(target);
+      assertThat(result.inconsistentVariables()).contains(target);
+      assertThat(result.lowerConflicts()).isEmpty();
+      Type candidate = result.inferredTypes().get(target);
+      Type view =
+          TypeSubstitutionUtils.asSuper(
+              state.getTypes(), candidate, (Symbol.ClassSymbol) upper.tsym, analysis.getConfig());
+      assertThat(view).isNotNull();
+      Type.WildcardType argument = (Type.WildcardType) view.getTypeArguments().head;
+      assertThat(argument.kind).isEqualTo(((Type.WildcardType) upper.getTypeArguments().head).kind);
+      Type bound = argument.type;
+      while (bound instanceof Type.ArrayType array) {
+        assertThat(GenericsUtils.isAnnotatedAsNullable(bound, analysis.getConfig())).isFalse();
+        bound = array.elemtype;
+      }
+      assertThat(GenericsUtils.isAnnotatedAsNullable(bound, analysis.getConfig()))
+          .isEqualTo(argument.kind == BoundKind.EXTENDS);
     }
 
     /**
@@ -833,15 +983,10 @@ public class StructuredBoundsTests {
                 .isEqualTo(false);
         case "guardLowerAtShape" -> {
           Set<InferenceVariable> inconsistent = new LinkedHashSet<>();
-          invokeSolver(
+          validateLowerEvidence(
               solver,
-              "validateLowerAnnotationsAtShape",
-              new Class<?>[] {
-                InferenceVariable.class, Type.class, Type.class, Type.class, Set.class
-              },
               new InferenceVariable(method.getTypeParameters().head, state.getPath().getLeaf()),
-              first,
-              second,
+              java.util.List.of(first, second),
               first,
               inconsistent);
           assertThat(inconsistent).isEmpty();
@@ -992,15 +1137,30 @@ public class StructuredBoundsTests {
               .filter(value -> ((Enum<?>) value).name().equals("COVARIANT"))
               .findFirst()
               .orElseThrow();
+      if (name.equals("guardWildcardOverlayReentry")) {
+        Type.ArrayType first = recursiveArray(template);
+        Type.ArrayType shape = recursiveArray(template);
+        int[] hits = observePairGuard(solver, "wildcard-overlay", first, shape);
+        assertThat(
+                invokeSolver(
+                    solver,
+                    "normalizeLowerWildcardEvidence",
+                    new Class<?>[] {Type.class, Type.class},
+                    first,
+                    shape))
+            .isSameInstanceAs(first);
+        assertThat(hits[0]).isEqualTo(1);
+        return;
+      }
       if (name.equals("guardSharedLowerSlotsReentry")) {
         Type.ArrayType first = recursiveArray(template);
         Type.ArrayType second = recursiveArray(template);
         int[] hits = observePairGuard(solver, "shared-lower-slots-COVARIANT", first, first);
         invokeSolver(
             solver,
-            "constrainSharedLowerSlots",
+            "constrainSharedLowerEvidence",
             new Class<?>[] {java.util.List.class, Type.class, varianceClass},
-            java.util.List.of(first, second),
+            lowerEvidence(solver, java.util.List.of(first, second)),
             first,
             covariance);
         assertThat(hits[0]).isEqualTo(1);
@@ -1040,14 +1200,6 @@ public class StructuredBoundsTests {
       assertThat(invokeSolver(solver, "mergeOverlaidSlot", new Class<?>[] {slotClass}, slot))
           .isNull();
       assertThat(hits[0]).isEqualTo(1);
-    }
-
-    /** Finds a private solver record or enum without changing production visibility. */
-    private static Class<?> nestedSolverType(String name) {
-      return java.util.Arrays.stream(ConstraintSolverImpl.class.getDeclaredClasses())
-          .filter(type -> type.getSimpleName().equals(name))
-          .findFirst()
-          .orElseThrow(() -> new LinkageError("Missing solver type " + name));
     }
 
     /** Installs an empty identity set that counts rejection of the actual recursive pair. */
@@ -1095,6 +1247,38 @@ public class StructuredBoundsTests {
           };
       array.elemtype = array;
       return array;
+    }
+
+    /** Checks consistency through the live provenance-aware traversal and its status output. */
+    private static void validateLowerEvidence(
+        ConstraintSolver solver,
+        InferenceVariable variable,
+        java.util.List<Type> lowers,
+        Type shape,
+        Set<InferenceVariable> inconsistent) {
+      Class<?> varianceClass = nestedSolverType("LowerVariance");
+      Object covariance =
+          java.util.Arrays.stream(varianceClass.getEnumConstants())
+              .filter(value -> ((Enum<?>) value).name().equals("COVARIANT"))
+              .findFirst()
+              .orElseThrow();
+      invokeSolver(
+          solver,
+          "validateLowerEvidenceAtShape",
+          new Class<?>[] {
+            InferenceVariable.class,
+            java.util.List.class,
+            Type.class,
+            varianceClass,
+            boolean.class,
+            Set.class
+          },
+          variable,
+          lowerEvidence(solver, lowers),
+          shape,
+          covariance,
+          false,
+          inconsistent);
     }
 
     /** Invokes an internal proof step without changing production visibility just for tests. */

@@ -422,8 +422,7 @@ final class PolyNullInference {
     public void addSubtypeConstraint(
         Type subtype, Type supertype, boolean localVariableType, SourceOrigin origin) {
       if (!hasDeferredFailure()) {
-        addSubtypeConstraintWithSupport(
-            subtype, supertype, localVariableType, sourceProof(origin));
+        addSubtypeConstraintWithSupport(subtype, supertype, localVariableType, sourceProof(origin));
       }
     }
 

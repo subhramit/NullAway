@@ -617,11 +617,11 @@ public interface ConstraintSolver {
   SourceSupport nullnessSupport(InferenceVariable variable);
 
   /**
-   * Solves constraints for every registered variable and independently checks inferred types against
-   * their bounds. Javac instantiations supply Java structure; bounds supply nullness annotations.
-   * Fixed caller type variables remain symbolic. Unknown relationships make a result incomplete;
-   * violations make it inconsistent. Neither status may be cached as successful inference, though
-   * its annotation sources may still support ordinary compatibility diagnostics.
+   * Solves constraints for every registered variable and independently checks inferred types
+   * against their bounds. Javac instantiations supply Java structure; bounds supply nullness
+   * annotations. Fixed caller type variables remain symbolic. Unknown relationships make a result
+   * incomplete; violations make it inconsistent. Neither status may be cached as successful
+   * inference, though its annotation sources may still support ordinary compatibility diagnostics.
    *
    * <p>Declaration bounds are validated independently of candidate selection, including through
    * cycles or unknown structure. Invariant lower disagreements are returned as {@link

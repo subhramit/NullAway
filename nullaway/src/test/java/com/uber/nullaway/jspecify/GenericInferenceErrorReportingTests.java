@@ -842,7 +842,7 @@ public class GenericInferenceErrorReportingTests extends NullAwayTestsBase {
                 + " required");
   }
 
-  /** Nested declaration-bound violations are reported once as ordinary incompatibilities. */
+  /** Bound errors retain ordinary incompatibilities and name the violated declaration once. */
   @Test
   public void nestedDeclarationBoundViolationReportedOnce() {
     JavaFileObject callerSource =
@@ -869,7 +869,8 @@ public class GenericInferenceErrorReportingTests extends NullAwayTestsBase {
             "Caller.java:10: [NullAway] incompatible types: Box<@Nullable String> cannot be"
                 + " converted to Box<String>",
             "Caller.java:11: [NullAway] incompatible types: Bad cannot be converted to Box<String>"
-                + " (Bad is a subtype of Box<@Nullable String>)");
+                + " (Bad is a subtype of Box<@Nullable String>); inferred type for T of method"
+                + " <T>boundedId(T) violates upper bound Box<String>");
   }
 
   /**
@@ -980,7 +981,7 @@ public class GenericInferenceErrorReportingTests extends NullAwayTestsBase {
     return fileName + ":" + diagnostic.getLineNumber() + ": " + message;
   }
 
-  /** Each independent nested bound violation gets exactly one diagnostic on its own call line. */
+  /** Each independent bound violation names its declaration once on its own source line. */
   @Test
   public void independentNestedDeclarationBoundViolationsReportedOnceOnDistinctLines() {
     JavaFileObject callerSource =
@@ -1010,9 +1011,11 @@ public class GenericInferenceErrorReportingTests extends NullAwayTestsBase {
     assertThat(compileAndReportDiagnostics(List.of(callerSource)))
         .containsExactly(
             "Caller.java:14: [NullAway] incompatible types: Bad cannot be converted to Box<String>"
-                + " (Bad is a subtype of Box<@Nullable String>)",
+                + " (Bad is a subtype of Box<@Nullable String>); inferred type for T of method"
+                + " <T>boundedId(T) violates upper bound Box<String>",
             "Caller.java:15: [NullAway] incompatible types: Bad cannot be converted to Box<String>"
-                + " (Bad is a subtype of Box<@Nullable String>)");
+                + " (Bad is a subtype of Box<@Nullable String>); inferred type for T of method"
+                + " <T>boundedId(T) violates upper bound Box<String>");
   }
 
   @Test

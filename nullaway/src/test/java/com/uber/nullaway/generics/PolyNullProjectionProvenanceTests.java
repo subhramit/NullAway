@@ -182,9 +182,11 @@ public class PolyNullProjectionProvenanceTests {
         UnsatisfiableConstraintsException failure =
             assertThrows(
                 UnsatisfiableConstraintsException.class,
-                () ->
-                    solver.addSubtypeConstraint(
-                        qualifier, state.getSymtab().objectType, false, projection));
+                () -> {
+                  solver.addSubtypeConstraint(
+                      qualifier, state.getSymtab().objectType, false, projection);
+                  solver.solve();
+                });
         assertOwner(failure, p, site);
         assertRequired(failure.getSourceSupport(), second, projection);
         return NO_MATCH;
