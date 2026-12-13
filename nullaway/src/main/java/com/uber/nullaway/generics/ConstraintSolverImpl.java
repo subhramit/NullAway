@@ -273,7 +273,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
         new AddSubtypeConstraintsVisitor(localVariableType, (sub, sup, local) -> false), supertype);
   }
 
-  /** Replaces supplied shapes, retaining omitted entries and invalidating shape-dependent evidence. */
+  /**
+   * Replaces supplied shapes, retaining omitted entries and invalidating shape-dependent evidence.
+   */
   @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
   private void recordJavacInstantiations(
       Tree site, Set<Element> variables, Map<? extends Element, ? extends Type> instantiations) {

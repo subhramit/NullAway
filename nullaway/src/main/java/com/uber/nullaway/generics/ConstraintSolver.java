@@ -85,8 +85,9 @@ public interface ConstraintSolver {
    *
    * @param site the inference site
    * @param typeVariables the declared variables inferred at the site
-   * @param instantiatedUpperBounds receiver/class-substituted upper bounds for initial registration;
-   *     nullable library-model overrides take precedence over their top-level nullness
+   * @param instantiatedUpperBounds receiver/class-substituted upper bounds for initial
+   *     registration; nullable library-model overrides take precedence over their top-level
+   *     nullness
    * @param variablesWithNullnessMarkedBounds declarations with authoritative nullness bounds at
    *     initial registration
    * @param javacInstantiations attributed Java type arguments, keyed by declared variable element;

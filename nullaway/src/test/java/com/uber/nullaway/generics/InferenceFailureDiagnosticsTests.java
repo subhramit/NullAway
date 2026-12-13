@@ -509,6 +509,50 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void boundFailureDoesNotOwnAnIndependentReferenceInsideTheSameCall() {
+    String source =
+        """
+        import org.jspecify.annotations.NullMarked;
+        import org.jspecify.annotations.Nullable;
+        @NullMarked class Test {
+          static class Box<T extends @Nullable Object> {}
+          static class Bad extends Box<@Nullable String> {}
+          static class Good extends Box<String> {}
+          interface Fn<I extends @Nullable Object, O extends @Nullable Object> {
+            O apply(I value);
+          }
+          static <T extends Box<String>> T boundedId(T value) { return value; }
+          static <T extends Box<String>> void check(T value, Fn<Bad, Bad> independent) {}
+          static <T extends Box<String>> void goodCheck(T value, Fn<Good, Good> independent) {}
+          void independentFailures(Bad bad) {
+            check(
+                bad,
+                Test::boundedId);
+          }
+          void nonNullControl(Good good) {
+            goodCheck(good, Test::boundedId);
+          }
+        }
+        """;
+    List<String> diagnostics = diagnostics(source, true);
+    assertThat(diagnostics).hasSize(2);
+    assertThat(
+            diagnostics.stream()
+                .filter(text -> text.startsWith(locationOf(source, "bad,")))
+                .toList())
+        .hasSize(1);
+    assertThat(
+            diagnostics.stream()
+                .filter(text -> text.startsWith(locationOf(source, "Test::boundedId);")))
+                .toList())
+        .hasSize(1);
+    assertThat(
+            diagnostics.stream()
+                .allMatch(text -> text.contains("violates upper bound Box<String>")))
+        .isTrue();
+  }
+
+  @Test
   public void ambiguousLowerArgumentsFallBackToTheCall() {
     String source =
         """
