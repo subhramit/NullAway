@@ -55,6 +55,9 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
    */
   private final Map<Element, InferenceVariable> inferenceVariables = new LinkedHashMap<>();
 
+  /** Immutable registration maps reused so later inputs preserve existing fresh-symbol identity. */
+  private final Map<Tree, Map<Element, Type.TypeVar>> freshVariablesBySite = new LinkedHashMap<>();
+
   /** Fresh type variable corresponding to each inference variable. */
   private final Map<InferenceVariable, Type.TypeVar> freshTypeVariableForInferenceVariable =
       new LinkedHashMap<>();
@@ -129,7 +132,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
    */
   private final Map<InferenceVariable, VarState> vars = new LinkedHashMap<>();
 
-  /** Incremented whenever a variable, structured bound, or variable edge is added. */
+  /** Incremented when variables, structured bounds, edges, or attributed Java shapes change. */
   private int structuredConstraintVersion = 0;
 
   /** Bound snapshots are reused until constraint generation changes the graph. */
@@ -179,6 +182,14 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
       Map<? extends Element, ? extends Type> instantiatedUpperBounds,
       Set<? extends Element> variablesWithNullnessMarkedBounds,
       Map<? extends Element, ? extends Type> javacInstantiations) {
+    Map<Element, Type.TypeVar> existing = freshVariablesBySite.get(site);
+    if (existing != null) {
+      Verify.verify(
+          existing.size() == typeVariables.size() && existing.keySet().containsAll(typeVariables),
+          "Repeated inference registration must use the same declarations");
+      recordJavacInstantiations(site, existing.keySet(), javacInstantiations);
+      return existing;
+    }
     // First create all the fresh type variables, since the upper bound of one type variable can
     // refer to others, e.g., <T extends Comparable<T>> or <T, U extends T>.
     Map<Element, Type.TypeVar> fresh = new LinkedHashMap<>();
@@ -236,6 +247,8 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
       }
     }
     referencedOccurrencesCache.clear();
+    fresh = Collections.unmodifiableMap(fresh);
+    freshVariablesBySite.put(site, fresh);
     recordJavacInstantiations(site, fresh.keySet(), javacInstantiations);
     for (Element variable : fresh.keySet()) {
       getState(new InferenceVariable(variable, site));
@@ -260,13 +273,17 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
         new AddSubtypeConstraintsVisitor(localVariableType, (sub, sup, local) -> false), supertype);
   }
 
-  /** Records the attributed Java shapes supplied for this inference site. */
+  /** Replaces supplied shapes, retaining omitted entries and invalidating shape-dependent evidence. */
+  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
   private void recordJavacInstantiations(
       Tree site, Set<Element> variables, Map<? extends Element, ? extends Type> instantiations) {
     for (Element variable : variables) {
       Type shape = instantiations.get(variable);
       if (shape != null) {
-        javacInstantiations.put(new InferenceVariable(variable, site), shape);
+        Type previous = javacInstantiations.put(new InferenceVariable(variable, site), shape);
+        if (previous != shape) {
+          structuredConstraintVersion++;
+        }
       }
     }
   }

@@ -78,15 +78,21 @@ public interface ConstraintSolver {
    * <p>Javac's inferred types determine the classes, array dimensions, and type-argument positions
    * onto which nullness is copied. Missing instantiations leave candidates incomplete.
    *
+   * <p>Repeating a site's registration with the same declarations returns the same immutable map,
+   * preserving symbols, declaration bounds, and constraints. Different declarations fail
+   * verification. Supplied Java shapes replace earlier values; omitted shapes retain earlier
+   * values. Separate inference problems require separate solvers.
+   *
    * @param site the inference site
    * @param typeVariables the declared variables inferred at the site
-   * @param instantiatedUpperBounds receiver/class-substituted upper bounds; nullable library-model
-   *     overrides take precedence over their top-level nullness
-   * @param variablesWithNullnessMarkedBounds declarations with authoritative nullness bounds
+   * @param instantiatedUpperBounds receiver/class-substituted upper bounds for initial registration;
+   *     nullable library-model overrides take precedence over their top-level nullness
+   * @param variablesWithNullnessMarkedBounds declarations with authoritative nullness bounds at
+   *     initial registration
    * @param javacInstantiations attributed Java type arguments, keyed by declared variable element;
-   *     omitted entries yield incomplete results. These types supply Java structure only; their
-   *     nullness annotations do not generate inference constraints.
-   * @return a map from each declared variable to its fresh variable at {@code site}
+   *     supplied entries replace earlier values; omitted entries retain earlier values or leave
+   *     candidates incomplete if none were supplied. Shapes do not supply nullness constraints.
+   * @return the site's immutable map from declared variables to their fresh variables
    */
   Map<Element, Type.TypeVar> registerInferenceVariables(
       Tree site,
