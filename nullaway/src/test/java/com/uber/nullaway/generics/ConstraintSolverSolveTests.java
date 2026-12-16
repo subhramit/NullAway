@@ -397,7 +397,7 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         assertWithMessage("Expected same type: %s and %s", inferred, expected)
             .that(state.getTypes().isSameType(inferred, expected))
             .isTrue();
-        assertProper(inferred);
+        assertProper(inferred, "inferred type");
       }
       assertThat(reads.get()).isGreaterThan(0);
       assertThat(reads.get()).isAtMost(budget);
@@ -852,7 +852,9 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
               });
     }
 
-    /** Checks that resolved types contain no type variables or wildcards, identifying the component. */
+    /**
+     * Checks that resolved types contain no type variables or wildcards, identifying the component.
+     */
     private static void assertProper(Type type, String component) {
       assertWithMessage("Supported %s: %s", component, type)
           .that(type)

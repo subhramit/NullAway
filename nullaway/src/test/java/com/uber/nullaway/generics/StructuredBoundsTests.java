@@ -1356,8 +1356,7 @@ public class StructuredBoundsTests {
               .isFalse();
           assertThat(argument.getAnnotationMirrors()).hasSize(1);
           Type element = ((Type.ArrayType) argument).elemtype;
-          assertWithMessage(
-                  "Array component %s of type argument %s nullability", element, argument)
+          assertWithMessage("Array component %s of type argument %s nullability", element, argument)
               .that(GenericsUtils.isAnnotatedAsNullable(element, analysis.getConfig()))
               .isFalse();
           assertThat(element.getAnnotationMirrors()).hasSize(1);
