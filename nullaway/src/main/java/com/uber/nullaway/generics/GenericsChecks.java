@@ -82,6 +82,7 @@ import com.uber.nullaway.generics.PolyNullInference.PolyNullInferenceContext;
 import com.uber.nullaway.handlers.Handler;
 import com.uber.nullaway.handlers.Handler.NullnessHint;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -290,8 +291,8 @@ public final class GenericsChecks {
   }
 
   /**
-   * Returns the declaration type with restored bound annotations if the receiver is null,
-   * otherwise the declaration's member type in the receiver.
+   * Returns the declaration type with restored bound annotations if the receiver is null, otherwise
+   * the declaration's member type in the receiver.
    */
   private Type executableTypeAsMember(
       Symbol.MethodSymbol declaration, @Nullable Type receiver, VisitorState state) {
@@ -1177,22 +1178,9 @@ public final class GenericsChecks {
     }
   }
 
-  /**
-   * Returns whether a computed type or generic-call inference result can be cached for the
-   * compilation unit.
-   *
-   * <p>Results computed during dataflow may depend on incomplete analysis results. Results computed
-   * during an enclosing solve may depend on unsolved variables, including lambda targets with no
-   * parameters. Skip caching in these contexts so later checks can use completed inference and
-   * dataflow results. Solvers capture this decision before entering their own inference scope.
-   *
-   * @param calledFromDataflow whether the result was computed as part of dataflow analysis
-   * @return whether the inference result can be cached in the current context
-   */
+  /** Avoids caching types computed during dataflow or provisional lambda-parameter inference. */
   private boolean okToCacheInferenceResult(boolean calledFromDataflow) {
-    return !calledFromDataflow
-        && lambdaParameterTypesForInference.isEmpty()
-        && activeInferenceSolves == 0;
+    return !calledFromDataflow && lambdaParameterTypesForInference.isEmpty();
   }
 
   /**
@@ -1395,9 +1383,6 @@ public final class GenericsChecks {
     return treeSymbol != null && treeSymbol.getKind().equals(kind);
   }
 
-  /** Number of active solves; nested results must not outlive their provisional inputs. */
-  private int activeInferenceSolves;
-
   /** Creates a solver for Java type constraints and modeled PolyNull qualifiers. */
   private ConstraintSolver makeSolver(VisitorState state, NullAway analysis) {
     return new PolyNullInference.Solver(
@@ -1513,7 +1498,6 @@ public final class GenericsChecks {
     allInferenceSites.add(callTree);
     IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts =
         new IdentityHashMap<>();
-    activeInferenceSolves++;
     try {
       generateConstraintsForCall(
           state,
@@ -1595,8 +1579,6 @@ public final class GenericsChecks {
           state,
           calledFromDataflow);
       return cacheInferenceFailure(allInferenceSites, cacheResult, false);
-    } finally {
-      activeInferenceSolves--;
     }
   }
 
@@ -3558,7 +3540,7 @@ public final class GenericsChecks {
                 arguments.put(argument, new FailedFormal(formal, variables));
               }
             });
-    return arguments;
+    return Collections.unmodifiableMap(arguments);
   }
 
   /**
@@ -3607,7 +3589,6 @@ public final class GenericsChecks {
     boolean cacheResult = okToCacheInferenceResult(false);
     ConstraintSolver solver = makeSolver(state, analysis);
     InferenceResult result;
-    activeInferenceSolves++;
     try {
       handleMethodRefInGenericMethodInference(
           state, solver, targetType, tree, null, /* calledFromDataflow= */ false);
@@ -3620,8 +3601,6 @@ public final class GenericsChecks {
       String message = inferenceFailureMessage(e, new IdentityHashMap<>());
       reportInferenceFailure(tree, message, state, false);
       result = new InferenceFailure(Set.of(tree), false);
-    } finally {
-      activeInferenceSolves--;
     }
     if (cacheResult) {
       inferenceResultsBySite.put(tree, result);
@@ -4664,7 +4643,6 @@ public final class GenericsChecks {
             inferenceContext, inferenceVariables, state, config);
     Set<Tree> nestedCalls = new LinkedHashSet<>();
     nestedCalls.add(invocationTree);
-    activeInferenceSolves++;
     try {
       addPolyNullResultConstraintsFromDirectAssignmentContext(
           invocationTree, inferenceContext, path, solver, state, calledFromDataflow);
@@ -4702,8 +4680,6 @@ public final class GenericsChecks {
         cache.put(invocationTree, new PolyNullResult(fallback));
       }
       return fallback;
-    } finally {
-      activeInferenceSolves--;
     }
   }
 
