@@ -32,8 +32,9 @@ import javax.lang.model.element.Element;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Solves nullability constraints for site-specific type arguments. Javac supplies Java structure;
- * inferred annotations and independent completion/consistency status describe each candidate.
+ * An interface for solving constraints on type variables, such as subtype relationships between
+ * types. This is used to determine the nullability of inferred type arguments at generic method
+ * calls, constructor calls using the diamond operator, etc.
  */
 public interface ConstraintSolver {
 
@@ -168,8 +169,11 @@ public interface ConstraintSolver {
   }
 
   /**
-   * A proven nested declaration-bound violation with no safe annotation source for ordinary
-   * compatibility diagnostics. The caller reports the lower/upper pair at the owning site.
+   * Reports a nested nullness mismatch against a type parameter's declared bound.
+   *
+   * <p>For {@code <T extends List<String>> T checked(T value)}, passing {@code new Bad()} where
+   * {@code class Bad extends ArrayList<@Nullable String> {}} violates the bound. Javac accepts the
+   * Java subtype, but its inherited nullable element type does not match {@code List<String>}.
    */
   class NestedUpperBoundViolationException extends UnsatisfiableConstraintsException {
     private final Type lowerBound;
