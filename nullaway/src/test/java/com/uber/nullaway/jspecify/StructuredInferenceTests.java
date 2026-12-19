@@ -29,17 +29,17 @@ public class StructuredInferenceTests extends NullAwayTestsBase {
               static void consumeNonNull(Box<String> value) {}
               void nestedConsumerKeepsItsArgument(Box<@Nullable String> value) {
                 consume(id(value));
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of Box: source has @Nullable String where target requires String
                 consumeNonNull(id(value));
               }
               void siblingDiamondForward(Box<@Nullable String> value) {
                 consume(pick(value, new Box<>()));
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of Box: source has @Nullable String where target requires String
                 consumeNonNull(pick(value, new Box<>()));
               }
               void siblingDiamondReverse(Box<@Nullable String> value) {
                 consume(pick(new Box<>(), value));
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of Box: source has @Nullable String where target requires String
                 consumeNonNull(pick(new Box<>(), value));
               }
               void siblingNonNullControls(Box<String> value) {
@@ -70,9 +70,9 @@ public class StructuredInferenceTests extends NullAwayTestsBase {
                 nonNullArray(arrays(clean, clean));
                 nullableArray(arrays(clean, nullable));
                 nullableArray(arrays(nullable, clean));
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in nested array component type: source has @Nullable String where target requires String
                 nonNullArray(arrays(clean, nullable));
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in nested array component type: source has @Nullable String where target requires String
                 nonNullArray(arrays(nullable, clean));
               }
             }
@@ -99,7 +99,7 @@ public class StructuredInferenceTests extends NullAwayTestsBase {
               static <T extends List<String>> void requireClean(T value) {}
               void inheritedNonGenericBounds() {
                 requireClean(new CleanStrings());
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
                 requireClean(new NullableStrings());
               }
               interface Cycle<T extends @Nullable Object> {}

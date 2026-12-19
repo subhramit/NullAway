@@ -1636,23 +1636,42 @@ public final class GenericsChecks {
     if (!reportedNestedUpperBoundViolations.add(source)) {
       return;
     }
-    String message =
-        errorMessageForIncompatibleTypesAtPseudoAssignment(
-                failure.getUpperBound(), failure.getLowerBound(), state)
-            + String.format(
-                "; inferred type for %s of %s %s violates upper bound %s",
-                variable,
-                variable.getEnclosingElement() instanceof Symbol.MethodSymbol ? "method" : "type",
-                variable.getEnclosingElement(),
-                prettyTypeForError(failure.getUpperBound(), state));
     state.reportMatch(
         analysis
             .getErrorBuilder()
             .createErrorDescription(
-                new ErrorMessage(ErrorMessage.MessageTypes.PASS_NULLABLE_GENERIC, message),
+                ErrorMessage.MessageTypes.PASS_NULLABLE_GENERIC,
+                () -> {
+                  String message;
+                  try {
+                    message =
+                        new NullabilityMismatchMessage(this, config, handler, state)
+                            .build(failure.getUpperBound(), failure.getLowerBound());
+                  } catch (RuntimeException | AssertionError e) {
+                    // Fixed type-variable bounds can fail validation without a renderable mismatch.
+                    message =
+                        "incompatible types: nested nullability violates a declared upper bound";
+                  }
+                  String context =
+                      String.format(
+                          "; inferred type for %s of %s %s violates upper bound %s",
+                          variable,
+                          variable.getEnclosingElement() instanceof Symbol.MethodSymbol
+                              ? "method"
+                              : "type",
+                          variable.getEnclosingElement(),
+                          prettyTypeForError(failure.getUpperBound(), state));
+                  int firstNewline = message.indexOf('\n');
+                  return firstNewline
+                          < 0 // mutant: equivalent ConditionalsBoundaryMutator -- messages never
+                      // start with a newline
+                      ? message + context
+                      : message.substring(0, firstNewline)
+                          + context
+                          + message.substring(firstNewline);
+                },
                 analysis.buildDescription(source),
-                state,
-                null));
+                state));
   }
 
   /**
