@@ -22,8 +22,9 @@ final class JavacInstantiations {
    * yields {@code T -> String}: parameters and return type agree. Different types for two
    * occurrences of {@code T} would omit it.
    *
-   * <p>Also omits variables with no occurrences or an occurrence whose matching type is missing,
-   * erroneous, or still contains one of {@code variables}. Rejection is permanent. Does not use
+   * <p>Also omits variables with no occurrences or an occurrence whose corresponding attributed
+   * type is missing, erroneous, or still contains a requested variable. A variable omitted at one
+   * occurrence stays omitted even if a later occurrence agrees with an earlier match. Does not use
    * declaration bounds to fill missing entries or traverse fixed type-variable bounds.
    *
    * @param declaration the method declaration type after substituting receiver type arguments

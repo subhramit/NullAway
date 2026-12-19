@@ -36,8 +36,8 @@ import org.jspecify.annotations.Nullable;
  * List<@Nullable String> <: T <: List<U>}, it does not infer a bound on {@code U} from these two
  * bounds on {@code T}. Unsupported types, recursive nested dependencies, or conflicting nested
  * annotations leave only top-level nullability; see {@link #resolveType} for unsupported types. A
- * dependent declared bound, such as {@code U extends T} in {@code <T, U extends T>}, also leaves
- * {@code U} with only top-level nullability.
+ * declared bound that is itself another inference variable, such as {@code U extends T} in {@code
+ * <T, U extends T>}, also leaves {@code U} with only top-level nullability.
  */
 final class FullTypeBounds {
   private final Config config;
@@ -75,9 +75,9 @@ final class FullTypeBounds {
     freshVariables.forEach(
         (declaration, fresh) -> {
           InferenceVariable variable = new InferenceVariable(declaration, site);
-          Bounds variableBounds =
-              bounds.computeIfAbsent(variable, unused -> new Bounds(fresh.getUpperBound()));
+          Bounds variableBounds = new Bounds(fresh.getUpperBound());
           variableBounds.javacInstantiation = javacInstantiations.get(declaration);
+          bounds.put(variable, variableBounds);
         });
   }
 
@@ -430,15 +430,17 @@ final class FullTypeBounds {
   }
 
   /**
-   * Checks supported bounds for compatibility, comparing top-level nullability only on recursive
-   * calls because it is inferred separately for the variable itself.
+   * Checks Java type alignment and nullability between bounds, including enclosing types.
    *
-   * <p>Unlike {@link GenericsChecks#subtypeParameterNullability(Type, Type, VisitorState)}
-   * (supertype first), this check cannot assume a javac-validated assignment: inference assembles
-   * the bounds. The shared checker accepts missing supertype alignments and raw types, and widens
-   * invariant arguments, accepting {@code List<ArrayList<String>>} against {@code
-   * List<List<String>>}; this check rejects that mismatch. It also checks enclosing types' own
-   * nullability, not just their type arguments.
+   * <p>The shared {@link GenericsChecks#subtypeParameterNullability(Type, Type, VisitorState)}
+   * checker takes the supertype first and assumes javac checked assignability: it returns true if
+   * {@code asSuper} finds no supertype or either type is raw. Inference builds its own bounds, so
+   * this check rejects those cases. Invariant arguments must match Java types as well as nullness:
+   * {@code List<ArrayList<String>>} is not compatible with {@code List<List<String>>}.
+   *
+   * @param covariant whether this position allows subtyping rather than invariant type matching
+   * @param compareRoot whether to compare these types' top-level nullness; nested positions are
+   *     always checked
    */
   private boolean compatible(Type subtype, Type supertype, boolean covariant, boolean compareRoot) {
     if (compareRoot

@@ -176,8 +176,8 @@ public interface ConstraintSolver {
    *
    * <p>A full substitution requires javac's instantiation to be a non-raw class or array type,
    * including enclosing types, without wildcards, captures, or fixed type variables. A dependency
-   * cycle, a declared bound that names another inference variable (as in {@code <T, U extends T>}),
-   * or disagreement at an invariant position, such as lower bounds {@code List<String>} and {@code
+   * cycle, a declared bound that is another inference variable (as in {@code <T, U extends T>}), or
+   * disagreement at an invariant position, such as lower bounds {@code List<String>} and {@code
    * List<@Nullable String>}, leaves only top-level nullability available. See {@link
    * FullTypeBounds} for the resolution rules.
    *

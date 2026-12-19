@@ -286,7 +286,7 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         assertWithMessage("Expected same type: %s and %s", inferred.type(), expected)
             .that(state.getTypes().isSameType(inferred.type(), expected))
             .isTrue();
-        assertSupportedSubstitution(inferred.type());
+        assertSupportedSubstitution(inferred.type(), "inferred type");
       }
       assertThat(reads.get()).isGreaterThan(0);
       assertThat(reads.get()).isAtMost(budget);
@@ -342,7 +342,9 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
                 .type()
                 .getTypeArguments()
                 .head;
-        assertThat(GenericsUtils.isAnnotatedAsNullable(nested, analysis.getConfig())).isTrue();
+        assertWithMessage("Nullable nested type argument: %s", nested)
+            .that(GenericsUtils.isAnnotatedAsNullable(nested, analysis.getConfig()))
+            .isTrue();
         assertThat(
                 nonNull.get(new InferenceVariable(t, tree)).topLevelNullness(analysis.getConfig()))
             .isEqualTo(Nullness.NONNULL);
@@ -372,19 +374,26 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       assertThat(result.get(new InferenceVariable(v, tree))).isInstanceOf(FullInferredType.class);
     }
 
-    /** Checks that substitutions contain only class types, arrays, primitives, and {@code NONE}. */
-    private static void assertSupportedSubstitution(Type type) {
-      assertThat(type).isNotInstanceOf(Type.TypeVar.class);
-      assertThat(type).isNotInstanceOf(Type.WildcardType.class);
+    /** Checks supported inferred types and identifies an unsupported nested component. */
+    private static void assertSupportedSubstitution(Type type, String component) {
+      assertWithMessage("Supported %s: %s", component, type)
+          .that(type)
+          .isNotInstanceOf(Type.TypeVar.class);
+      assertWithMessage("Supported %s: %s", component, type)
+          .that(type)
+          .isNotInstanceOf(Type.WildcardType.class);
       if (type instanceof Type.ClassType clazz) {
-        assertSupportedSubstitution(clazz.getEnclosingType());
+        assertSupportedSubstitution(clazz.getEnclosingType(), component + " enclosing type");
+        int index = 0;
         for (Type argument : clazz.getTypeArguments()) {
-          assertSupportedSubstitution(argument);
+          assertSupportedSubstitution(argument, component + " argument " + index++);
         }
       } else if (type instanceof Type.ArrayType array) {
-        assertSupportedSubstitution(array.elemtype);
+        assertSupportedSubstitution(array.elemtype, component + " array component");
       } else {
-        assertThat(type.isPrimitive() || type.hasTag(TypeTag.NONE)).isTrue();
+        assertWithMessage("Supported leaf of %s: %s", component, type)
+            .that(type.isPrimitive() || type.hasTag(TypeTag.NONE))
+            .isTrue();
       }
     }
 

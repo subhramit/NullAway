@@ -3566,10 +3566,6 @@ public final class GenericsChecks {
       Type.MethodType methodTypeAtCallSite =
           castToNonNull(ASTHelpers.getType(invocationTree.getMethodSelect())).asMethodType();
       if (result instanceof InferenceSuccess successResult) {
-        // Repairing dropped nested nullability annotations can itself inspect actual argument
-        // types. For diamond constructor arguments, that can re-enter method-type computation for
-        // this same invocation while we are still repairing it. In that case, use the already
-        // inferred method type and skip the repair on the recursive call.
         Map<Element, ConstraintSolver.InferredType> inferredTypes =
             successResult.inferredTypesForSite(invocationTree);
         Set<Element> topLevelOnlyVariables = new LinkedHashSet<>();
@@ -3578,6 +3574,8 @@ public final class GenericsChecks {
             topLevelOnlyVariables.add(variable.tsym);
           }
         }
+        // Repair only variables without FullInferredType. Inspecting diamond arguments can
+        // re-enter this invocation; skip recursive repair and use javac's inferred method type.
         if (!topLevelOnlyVariables.isEmpty()
             && !nestedNullabilityRepairInProgress.contains(invocationTree)) {
           nestedNullabilityRepairInProgress.add(invocationTree);
@@ -3629,17 +3627,21 @@ public final class GenericsChecks {
   }
 
   /**
-   * Restores nested nullability from actual arguments only for variables without a full
-   * substitution. Needed for diamond constructor arguments and fixed caller variables, such as
-   * {@code Supplier<@Nullable T>} in <a href="https://github.com/uber/NullAway/issues/1455">issue
-   * 1455</a>.
+   * Restores nested nullability that javac can drop or misplace in the inferred method type. Full
+   * inferred types already retain these annotations, so this fallback repairs only method variables
+   * without a {@link ConstraintSolver.FullInferredType}.
+   *
+   * <p>The remaining call shapes are diamond arguments, e.g. {@code id(new Box<>(nullableValue))},
+   * and arguments containing fixed caller variables, e.g. {@code id(supplier)} with {@code
+   * supplier} of type {@code Supplier<@Nullable T>} and {@code T} declared by the caller (see <a
+   * href="https://github.com/uber/NullAway/issues/1455">issue 1455</a>).
    *
    * @param invocationTree the method invocation tree for the generic method call
    * @param origMethodType the declared method type for the generic method (to identify formal
    *     parameters whose type is a type variable of the method)
    * @param methodTypeAtCallSite the method type for the generic method as inferred by javac at the
    *     call site
-   * @param topLevelOnlyVariables method variables without a full substitution, eligible for repair
+   * @param topLevelOnlyVariables method variables without a full inferred type, eligible for repair
    * @param invocationPath the path to the invocation tree, or null if not available
    * @param state the visitor state
    * @return {@code methodTypeAtCallSite} with nested nullability restored from actual arguments

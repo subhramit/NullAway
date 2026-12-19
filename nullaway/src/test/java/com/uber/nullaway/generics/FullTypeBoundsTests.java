@@ -46,11 +46,23 @@ public class FullTypeBoundsTests {
               static class StringArrays extends ArrayList<String[]> {}
               static class WildcardLists extends ArrayList<List<?>> {}
               // Parameter roles select instantiation, lower, and upper types independently.
-              // The capture and erroneous roles transform only the parameter carrying that role.
+              // The null, capture, and erroneous roles transform only their own parameter.
               // Unsupported inference with no established top-level qualifier has No result.
               // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void annotatedLower(List<@Nullable String> instantiation_lower) {}
+              // BUG: Diagnostic contains: FullInferredType
+              static <T extends @Nullable Object, U extends @Nullable Object>
+                  void nullLowerAlongsideStructuredLower(
+                      List<@Nullable String> instantiation_lower, String null_lower) {}
+              // BUG: Diagnostic contains: FullInferredType
+              static <T extends @Nullable Object, U extends @Nullable Object>
+                  void nullLowerBeforeStructuredLower(
+                      String null_lower, List<@Nullable String> instantiation_lower) {}
+              // BUG: Diagnostic contains: FullInferredType
+              static <T extends List<@Nullable String>, U extends @Nullable Object>
+                  void nullableLowerUnderNonNullDeclaredBound(
+                      @Nullable List<@Nullable String> instantiation_lower) {}
               // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void upperOnly(List<@Nullable String> instantiation_upper) {}
@@ -120,7 +132,7 @@ public class FullTypeBoundsTests {
                   void supportedArrayArgument(List<String[]> instantiation_lower_nonNullArgument) {}
               // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void subclassArrayArgumentProjection(StringArrays lower_nonNullArgument, List<String[]> instantiation) {}
+                  void subclassArrayArgumentTransfer(StringArrays lower_nonNullArgument, List<String[]> instantiation) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void enclosingMismatch(Outer<@Nullable String>.Inner instantiation_lower, Outer<String>.Inner upper) {}
@@ -141,7 +153,7 @@ public class FullTypeBoundsTests {
                   void annotatedMetadata(@NonNull @Marker List<@Nullable String> instantiation_lower_marker) {}
               // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void subclassProjection(Strings lower, List<@Nullable String> instantiation_upper) {}
+                  void subclassTransfer(Strings lower, List<@Nullable String> instantiation_upper) {}
               // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void primitiveArray(int[] instantiation_lower) {}
@@ -162,22 +174,22 @@ public class FullTypeBoundsTests {
                   void invalidPrimitiveArrayUpper(long[] instantiation_lower, int[] upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void projectionArrayComponent(String[] lower, Integer[] instantiation_upper) {}
+                  void transferArrayComponent(String[] lower, Integer[] instantiation_upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void projectionArrayComponentReversed(Integer[] lower, String[] instantiation_upper) {}
+                  void transferArrayComponentReversed(Integer[] lower, String[] instantiation_upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void projectionArgument(List<String> lower, List<Integer> instantiation_upper) {}
+                  void transferArgument(List<String> lower, List<Integer> instantiation_upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void projectionArgumentReversed(List<Integer> lower, List<String> instantiation_upper) {}
+                  void transferArgumentReversed(List<Integer> lower, List<String> instantiation_upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void projectionEnclosing(Outer<String>.Inner lower, Outer<Integer>.Inner instantiation_upper) {}
+                  void transferEnclosing(Outer<String>.Inner lower, Outer<Integer>.Inner instantiation_upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void projectionEnclosingReversed(Outer<Integer>.Inner lower, Outer<String>.Inner instantiation_upper) {}
+                  void transferEnclosingReversed(Outer<Integer>.Inner lower, Outer<String>.Inner instantiation_upper) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void enclosingLowerConflict(Outer<@Nullable String>.Inner instantiation_lower, Outer<String>.Inner lower) {}
@@ -238,7 +250,7 @@ public class FullTypeBoundsTests {
               // The subclass itself is supported; its List supertype exposes the unsupported wildcard.
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void supportedInstantiationWithProjectedWildcardLower(List<List<String>> instantiation, WildcardLists lower) {}
+                  void supportedInstantiationWithSubclassWildcardLower(List<List<String>> instantiation, WildcardLists lower) {}
 
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
@@ -432,12 +444,33 @@ public class FullTypeBoundsTests {
         solver.addSubtypeConstraint(beta, alpha, false);
       }
 
-      Map<InferenceVariable, ConstraintSolver.InferredType> solution = solver.solve();
+      Map<InferenceVariable, ConstraintSolver.InferredType> solution;
+      if (name.equals("nullableLowerUnderNonNullDeclaredBound")) {
+        // Isolate nested-bound validation from the solver's top-level nullability checks.
+        InferenceVariable variable = new InferenceVariable(t, tree);
+        FullTypeBounds bounds =
+            new FullTypeBounds(analysis.getConfig(), state, Map.of(alpha.tsym, variable));
+        bounds.register(tree, fresh, Map.of(t, instantiation, u, firstType));
+        bounds.addConstraint(firstType, alpha);
+        solution = new LinkedHashMap<>();
+        bounds
+            .solve(Map.of(variable, Nullness.NONNULL))
+            .forEach(
+                (inferredVariable, type) ->
+                    solution.put(inferredVariable, new ConstraintSolver.FullInferredType(type)));
+      } else {
+        solution = solver.solve();
+      }
       Map<InferenceVariable, Type> fullTypes = substitutions(solution);
       ConstraintSolver.InferredType result = solution.get(new InferenceVariable(t, tree));
       if (result instanceof ConstraintSolver.FullInferredType) {
         Type inferred = fullTypes.get(new InferenceVariable(t, tree));
         assertThat(inferred).isNotNull();
+        if (name.equals("nullableLowerUnderNonNullDeclaredBound")) {
+          assertWithMessage("Inferred root %s must use the supplied non-null qualifier", inferred)
+              .that(GenericsUtils.isAnnotatedAsNullable(inferred, analysis.getConfig()))
+              .isFalse();
+        }
         assertWithMessage("Inferred type %s must match instantiation %s", inferred, instantiation)
             .that(state.getTypes().isSameType(inferred, instantiation))
             .isTrue();
@@ -451,7 +484,9 @@ public class FullTypeBoundsTests {
           assertThat(firstType.getAnnotationMirrors()).hasSize(2);
         }
         if (inferred instanceof Type.ArrayType array) {
-          assertThat(GenericsUtils.isAnnotatedAsNullable(array.elemtype, analysis.getConfig()))
+          assertWithMessage(
+                  "Array component %s of inferred type %s nullability", array.elemtype, inferred)
+              .that(GenericsUtils.isAnnotatedAsNullable(array.elemtype, analysis.getConfig()))
               .isEqualTo(hasRole(firstParameter, "nullableElement"));
           assertThat(array.elemtype.getAnnotationMirrors())
               .hasSize(array.elemtype.isPrimitive() ? 0 : 1);
@@ -461,7 +496,8 @@ public class FullTypeBoundsTests {
             argument = argument.getTypeArguments().head;
             assertThat(fullTypes).containsKey(new InferenceVariable(u, tree));
           }
-          assertThat(GenericsUtils.isAnnotatedAsNullable(argument, analysis.getConfig()))
+          assertWithMessage("Type argument %s of inferred type %s nullability", argument, inferred)
+              .that(GenericsUtils.isAnnotatedAsNullable(argument, analysis.getConfig()))
               .isEqualTo(
                   !hasRole(firstParameter, "publish")
                       && !hasRole(firstParameter, "nonNullArgument"));
@@ -469,7 +505,9 @@ public class FullTypeBoundsTests {
           if (hasRole(firstParameter, "nonNullArgument")) {
             assertThat(argument).isInstanceOf(Type.ArrayType.class);
             Type element = ((Type.ArrayType) argument).elemtype;
-            assertThat(GenericsUtils.isAnnotatedAsNullable(element, analysis.getConfig()))
+            assertWithMessage(
+                    "Array component %s of type argument %s nullability", element, argument)
+                .that(GenericsUtils.isAnnotatedAsNullable(element, analysis.getConfig()))
                 .isFalse();
             assertThat(element.getAnnotationMirrors()).hasSize(1);
           }
@@ -478,7 +516,10 @@ public class FullTypeBoundsTests {
           assertThat(fullTypes).containsKey(new InferenceVariable(u, tree));
         }
         if (hasRole(firstParameter, "publish")) {
-          assertThat(
+          assertWithMessage(
+                  "Original type argument %s of instantiation %s nullability",
+                  instantiation.getTypeArguments().head, instantiation)
+              .that(
                   GenericsUtils.isAnnotatedAsNullable(
                       instantiation.getTypeArguments().head, analysis.getConfig()))
               .isTrue();
@@ -493,11 +534,17 @@ public class FullTypeBoundsTests {
                   "Published type %s must match instantiation %s", published, instantiation)
               .that(state.getTypes().isSameType(published, instantiation))
               .isTrue();
-          assertThat(
+          assertWithMessage(
+                  "Published type argument %s of published type %s nullability",
+                  published.getTypeArguments().head, published)
+              .that(
                   GenericsUtils.isAnnotatedAsNullable(
                       published.getTypeArguments().head, analysis.getConfig()))
               .isFalse();
-          assertThat(
+          assertWithMessage(
+                  "Unchanged type argument %s of instantiation %s nullability",
+                  instantiation.getTypeArguments().head, instantiation)
+              .that(
                   GenericsUtils.isAnnotatedAsNullable(
                       instantiation.getTypeArguments().head, analysis.getConfig()))
               .isTrue();
@@ -511,18 +558,23 @@ public class FullTypeBoundsTests {
         Type target =
             TypeSubstitutionUtils.removeNullableAnnotation(firstType, analysis.getConfig());
         Type.WildcardType nested = (Type.WildcardType) target.getTypeArguments().head;
-        assertThat(GenericsUtils.isAnnotatedAsNullable(nested.type, analysis.getConfig()))
+        assertWithMessage("Wildcard bound %s of target %s nullability", nested.type, target)
+            .that(GenericsUtils.isAnnotatedAsNullable(nested.type, analysis.getConfig()))
             .isFalse();
         Type updated =
             TypeSubstitutionUtils.updateTypeWithInferredTypes(
                 target, ((Symbol) t).type, Map.of(t, inferred), state, analysis.getConfig());
-        assertThat(GenericsUtils.isAnnotatedAsNullable(updated, analysis.getConfig())).isTrue();
+        assertWithMessage("Updated root %s nullability", updated)
+            .that(GenericsUtils.isAnnotatedAsNullable(updated, analysis.getConfig()))
+            .isTrue();
         assertThat(updated.getTypeArguments().head).isSameInstanceAs(nested);
 
         Type omitted =
             TypeSubstitutionUtils.updateTypeWithInferredTypes(
                 target, ((Symbol) t).type, Map.of(), state, analysis.getConfig());
-        assertThat(GenericsUtils.isAnnotatedAsNullable(omitted, analysis.getConfig())).isFalse();
+        assertWithMessage("Root %s with omitted substitution nullability", omitted)
+            .that(GenericsUtils.isAnnotatedAsNullable(omitted, analysis.getConfig()))
+            .isFalse();
 
         assertWithMessage("Instantiation %s must match target %s", instantiation, target)
             .that(state.getTypes().isSameType(instantiation, target))
@@ -535,9 +587,14 @@ public class FullTypeBoundsTests {
                 state,
                 analysis.getConfig());
         Type.WildcardType uncheckedNested = (Type.WildcardType) unchecked.getTypeArguments().head;
-        assertThat(GenericsUtils.isAnnotatedAsNullable(uncheckedNested.type, analysis.getConfig()))
+        assertWithMessage(
+                "Wildcard bound %s of unchecked substitution %s nullability",
+                uncheckedNested.type, unchecked)
+            .that(GenericsUtils.isAnnotatedAsNullable(uncheckedNested.type, analysis.getConfig()))
             .isTrue();
-        assertThat(GenericsUtils.isAnnotatedAsNullable(nested.type, analysis.getConfig()))
+        assertWithMessage(
+                "Unchanged wildcard bound %s of target %s nullability", nested.type, target)
+            .that(GenericsUtils.isAnnotatedAsNullable(nested.type, analysis.getConfig()))
             .isFalse();
       }
       // Report on T so expectations sit immediately before each generic declaration.
@@ -589,9 +646,13 @@ public class FullTypeBoundsTests {
     }
 
     /**
-     * Materializes a fixture input, transforming captures and errors independently of its roles.
+     * Materializes a fixture input, transforming nulls, captures, and errors independently of
+     * roles.
      */
     private static Type parameterType(Symbol.VarSymbol parameter, VisitorState state) {
+      if (hasRole(parameter, "null")) {
+        return state.getSymtab().botType;
+      }
       if (hasRole(parameter, "erroneous")) {
         return state.getSymtab().errType;
       }
