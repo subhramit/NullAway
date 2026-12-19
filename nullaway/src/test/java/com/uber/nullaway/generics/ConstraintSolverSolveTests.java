@@ -179,13 +179,13 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
               static void nullableLeaf(@Nullable String value) {
                 var result = %s;
                 acceptsNullable(result);
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in nested type argument for T of Box: source has @Nullable String where target requires String
                 acceptsNonNull(result);
               }
               static void nonNullLeaf(String value) {
                 var result = %s;
                 acceptsNonNull(result);
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in nested type argument for T of Box: a non-wildcard type argument must have the same nullability in source and target; source has String where target requires @Nullable String
                 acceptsNullable(result);
               }
             }

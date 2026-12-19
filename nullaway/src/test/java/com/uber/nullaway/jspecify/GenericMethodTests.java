@@ -3376,9 +3376,9 @@ public class GenericMethodTests extends NullAwayTestsBase {
                 Outer<String>.Inner rejected = o.new Inner("");
               }
               void inferredNonNullEnclosingTypeIsRejected(Outer<@Nullable String> o) {
-                // BUG: Diagnostic contains: cannot be converted to Outer<String>.Inner
+                // BUG: Diagnostic contains: incompatible nullability in nested type argument for O of Outer: source has @Nullable String where target requires String
                 Outer<String>.Inner rejected = id(o.new Inner(""));
-                // BUG: Diagnostic contains: cannot be converted to Outer<String>.GInner<String>
+                // BUG: Diagnostic contains: incompatible nullability in nested type argument for O of Outer: source has @Nullable String where target requires String
                 Outer<String>.GInner<String> rejectedGeneric = id(o.new GInner<String>(""));
               }
               void explicitWitnessNonNullEnclosingTypeIsRejected(Outer<@Nullable String> o) {
@@ -3486,16 +3486,16 @@ public class GenericMethodTests extends NullAwayTestsBase {
               }
               void diamondConstructorLosesNullablePayload() {
                 // Known false positives: constructor inference retains only top-level nullability.
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: a non-wildcard type argument must have the same nullability in source and target; source has Void where target requires @Nullable Void
                 CompletableFuture<@Nullable Void> future =
-                    // BUG: Diagnostic contains: incompatible types
+                    // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                     new Box<>(CompletableFuture.allOf()).get();
               }
               void inferredDiamondConstructorLosesNullablePayload() {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                 var future = new Box<>(CompletableFuture.allOf()).get();
                 // Known false positive: the modeled nullable payload was lost at the constructor.
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: a non-wildcard type argument must have the same nullability in source and target; source has Void where target requires @Nullable Void
                 CompletableFuture<@Nullable Void> valid = future;
                 // Known false negative: dereferencing the nullable join() result is not reported.
                 future.join().toString();

@@ -619,7 +619,7 @@ public class JSpecifyJDKModelsTest extends NullAwayTestsBase {
                     Optional.of(CompletableFuture.allOf()).get();
               }
               void genericInferenceRejectsNonNullPayload() {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                 CompletableFuture<Void> invalid = Optional.of(CompletableFuture.allOf()).get();
               }
               void optionalAssignmentPreservesNullablePayload() {
@@ -632,7 +632,7 @@ public class JSpecifyJDKModelsTest extends NullAwayTestsBase {
               }
               void inferredVariableRejectsNonNullPayload() {
                 var future = Optional.of(CompletableFuture.allOf()).get();
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                 CompletableFuture<Void> invalid = future;
               }
               void inferredNullablePayloadCannotBeDereferenced() {
@@ -644,7 +644,7 @@ public class JSpecifyJDKModelsTest extends NullAwayTestsBase {
               void inferredNestedNullablePayloadCannotBeDereferenced() {
                 var nested = Optional.of(Optional.of(CompletableFuture.allOf())).get().get();
                 CompletableFuture<@Nullable Void> valid = nested;
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                 CompletableFuture<Void> invalid = nested;
                 // BUG: Diagnostic contains: dereferenced expression
                 nested.join().toString();
