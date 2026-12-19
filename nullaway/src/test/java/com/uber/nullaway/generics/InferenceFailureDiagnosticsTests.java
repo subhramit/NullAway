@@ -123,7 +123,11 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
             .toList();
     assertThat(fixedResult).hasSize(1);
     assertThat(fixedResult.get(0))
-        .contains("incompatible types: Box<@Nullable String> cannot be converted to Box<String>");
+        .contains(
+            "incompatible nullability in type argument for T of Box: source has @Nullable String"
+                + " where target requires String");
+    assertThat(fixedResult.get(0)).contains("source: Box<@Nullable String>");
+    assertThat(fixedResult.get(0)).contains("target: Box<String>");
     List<String> independentInput =
         diagnostics.stream()
             .filter(text -> text.startsWith(locationOf(source, "makeBox(Test::box);")))
@@ -193,9 +197,56 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
       assertThat(diagnostics).hasSize(1);
       String diagnostic = diagnostics.get(0);
       assertThat(diagnostic).startsWith(locationOf(source, "new NullableStrings()"));
-      assertThat(diagnostic).contains("incompatible types:");
-      assertThat(diagnostic).contains("inferred type for T of method");
-      assertThat(diagnostic).contains("violates upper bound List<String>");
+      assertThat(diagnostic)
+          .contains(
+              "incompatible nullability in type argument for E of List: source has @Nullable String"
+                  + " where target requires String");
+      assertThat(diagnostic).containsMatch("source: +NullableStrings");
+      assertThat(diagnostic).containsMatch("target: +List<String>");
+      // diagnostics() flattens newlines; context must precede the source row.
+      String summary = diagnostic.substring(0, diagnostic.indexOf(" source:"));
+      assertThat(summary).contains("inferred type for T of method");
+      assertThat(summary).contains("violates upper bound List<String>");
+    }
+  }
+
+  @Test
+  public void diamondNestedBoundViolationNamesTheTypeAndReportsAtTheLowerArgument() {
+    String source =
+        """
+        import java.util.ArrayList;
+        import java.util.List;
+        import org.jspecify.annotations.NullMarked;
+        import org.jspecify.annotations.Nullable;
+        @NullMarked class Test {
+          static class NullableStrings extends ArrayList<@Nullable String> {}
+          static class CleanStrings extends ArrayList<String> {}
+          static class RequiresClean<T extends List<String>> {
+            RequiresClean(T value) {}
+          }
+          void nestedViolation() {
+            new RequiresClean<>(
+                new NullableStrings());
+          }
+          void nonNullControl() {
+            new RequiresClean<>(new CleanStrings());
+          }
+        }
+        """;
+    for (boolean warn : List.of(true, false)) {
+      List<String> diagnostics = diagnostics(source, warn);
+      assertThat(diagnostics).hasSize(1);
+      String diagnostic = diagnostics.get(0);
+      assertThat(diagnostic).startsWith(locationOf(source, "new NullableStrings()"));
+      assertThat(diagnostic)
+          .contains(
+              "incompatible nullability in type argument for E of List: source has @Nullable String"
+                  + " where target requires String");
+      assertThat(diagnostic).containsMatch("source: +NullableStrings");
+      assertThat(diagnostic).containsMatch("target: +List<String>");
+      String summary = diagnostic.substring(0, diagnostic.indexOf(" source:"));
+      assertThat(summary).contains("inferred type for T of type Test.RequiresClean");
+      assertThat(summary).contains("violates upper bound List<String>");
     }
   }
 
@@ -222,7 +273,10 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
       List<String> diagnostics = diagnostics(source, warn);
       assertThat(diagnostics).hasSize(1);
       assertThat(diagnostics.get(0)).startsWith(locationOf(source, "value));"));
-      assertThat(diagnostics.get(0)).contains("incompatible types:");
+      assertThat(diagnostics.get(0))
+          .contains(
+              "incompatible nullability in type argument for E of List: source has @Nullable String"
+                  + " where target requires String");
     }
   }
 
@@ -287,7 +341,10 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
           diagnostics.stream().filter(text -> !text.contains("violates upper bound")).toList();
       assertThat(independent).hasSize(1);
       assertThat(independent.get(0)).startsWith(locationOf(source, "independent);"));
-      assertThat(independent.get(0)).contains("incompatible types:");
+      assertThat(independent.get(0))
+          .contains(
+              "incompatible nullability in type argument for E of List: source has @Nullable String"
+                  + " where target requires String");
     }
   }
 
@@ -327,7 +384,10 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
           diagnostics.stream().filter(text -> !text.contains("violates upper bound")).toList();
       assertThat(fixedNested).hasSize(1);
       assertThat(fixedNested.get(0)).startsWith(locationOf(source, "mixed);"));
-      assertThat(fixedNested.get(0)).contains("incompatible types:");
+      assertThat(fixedNested.get(0))
+          .contains(
+              "incompatible nullability in nested type argument for E of List: source has"
+                  + " @Nullable String where target requires String");
       assertThat(fixedNested.get(0)).contains("List<@Nullable String>");
       assertThat(fixedNested.get(0)).contains("List<String>");
     }
@@ -370,8 +430,15 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
     assertThat(diagnostics.stream().anyMatch(text -> text.contains("violates upper bound")))
         .isFalse();
     List<String> compatibility =
-        diagnostics.stream().filter(text -> text.contains("incompatible types:")).toList();
+        diagnostics.stream()
+            .filter(
+                text ->
+                    text.contains("incompatible nullability in nested type argument for K of Map"))
+            .toList();
     assertThat(compatibility).hasSize(2);
+    for (String diagnostic : compatibility) {
+      assertThat(diagnostic).contains("source has @Nullable String where target requires String");
+    }
     assertThat(
             compatibility.stream()
                 .filter(
@@ -390,7 +457,12 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
 
     List<String> withoutWarnings = diagnostics(source, false);
     assertThat(withoutWarnings).hasSize(2);
-    assertThat(withoutWarnings.stream().allMatch(text -> text.contains("incompatible types:")))
+    assertThat(
+            withoutWarnings.stream()
+                .allMatch(
+                    text ->
+                        text.contains(
+                            "incompatible nullability in nested type argument for K of Map")))
         .isTrue();
   }
 
@@ -433,11 +505,15 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
         """;
     List<String> diagnostics = diagnostics(source, true);
     List<String> compatibility =
-        diagnostics.stream().filter(text -> text.contains("incompatible types:")).toList();
+        diagnostics.stream()
+            .filter(
+                text -> text.contains("incompatible nullability in type argument for T of Foo:"))
+            .toList();
     assertThat(compatibility).hasSize(4);
     for (String diagnostic : compatibility) {
-      assertThat(diagnostic)
-          .contains("incompatible types: Foo<@Nullable String> cannot be converted to Foo<String>");
+      assertThat(diagnostic).contains("source has @Nullable String where target requires String");
+      assertThat(diagnostic).contains("source: Foo<@Nullable String>");
+      assertThat(diagnostic).contains("target: Foo<String>");
     }
     assertThat(diagnostics.stream().filter(text -> text.contains("inference failure:")).toList())
         .hasSize(4);
@@ -461,7 +537,11 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
     List<String> diagnostics = diagnostics(source, false);
     assertThat(diagnostics).hasSize(1);
     assertThat(diagnostics.get(0))
-        .contains("incompatible types: Box<@Nullable String> cannot be converted to Box<String>");
+        .contains(
+            "incompatible nullability in type argument for T of Box: source has @Nullable String"
+                + " where target requires String");
+    assertThat(diagnostics.get(0)).contains("source: Box<@Nullable String>");
+    assertThat(diagnostics.get(0)).contains("target: Box<String>");
   }
 
   @Test

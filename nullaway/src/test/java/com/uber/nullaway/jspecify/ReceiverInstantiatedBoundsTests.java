@@ -40,7 +40,7 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
         """
           void test(Receiver<@Nullable String> receiver, List<@Nullable String> values) {
             List<@Nullable String> result = receiver.forward(values);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             List<String> invalid = receiver.forward(values);
           }
         """);
@@ -52,7 +52,7 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
         """
           void test(Receiver<@Nullable String> receiver, List<@Nullable String> values) {
             List<@Nullable String> result = receiver.reverse(values);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             List<String> invalid = receiver.reverse(values);
           }
         """);
@@ -68,9 +68,9 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
             List<@Nullable String> reverse = nullableReceiver.reverseChain(nullableValues);
             List<String> nonNullForward = nonNullReceiver.forwardChain(nonNullValues);
             List<String> nonNullReverse = nonNullReceiver.reverseChain(nonNullValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.forwardChain(nullableValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.reverseChain(nullableValues);
           }
         """);
@@ -85,12 +85,12 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
               List<String> nonNullValues) {
             nullableReceiver.forward(nullableValues);
             nonNullReceiver.forward(nonNullValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.forward(nullableValues);
             nullableReceiver.forward(nullableValues);
             nullableReceiver.forwardChain(nullableValues);
             nonNullReceiver.forwardChain(nonNullValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.forwardChain(nullableValues);
             nullableReceiver.forwardChain(nullableValues);
           }
@@ -99,12 +99,12 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
               List<String> nonNullValues) {
             nonNullReceiver.reverse(nonNullValues);
             nullableReceiver.reverse(nullableValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.reverse(nullableValues);
             nonNullReceiver.reverse(nonNullValues);
             nonNullReceiver.reverseChain(nonNullValues);
             nullableReceiver.reverseChain(nullableValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.reverseChain(nullableValues);
             nonNullReceiver.reverseChain(nonNullValues);
           }
@@ -157,7 +157,7 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
               ArrayList<@Nullable String> nullableValues, ArrayList<String> nonNullValues) {
             ArrayList<@Nullable String> nullableResult = nullableReceiver.intersection(nullableValues);
             ArrayList<String> nonNullResult = nonNullReceiver.intersection(nonNullValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.intersection(nullableValues);
           }
         """);
@@ -175,9 +175,9 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
             nullableReceiver.nestedReverse(nullableValues, nullableWitness);
             nonNullReceiver.nestedForward(nonNullValues, nonNullWitness);
             nonNullReceiver.nestedReverse(nonNullValues, nonNullWitness);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.nestedForward(nullableValues, nonNullWitness);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.nestedReverse(nullableValues, nonNullWitness);
           }
         """);
@@ -194,17 +194,17 @@ public class ReceiverInstantiatedBoundsTests extends NullAwayTestsBase {
               List<@Nullable String> nullableWitness, List<String> nonNullWitness) {
             nullableReceiver.intersection(nullableValues);
             nonNullReceiver.intersection(nonNullValues);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.intersection(nullableValues);
             nullableReceiver.intersection(nullableValues);
             nullableReceiver.nestedForward(nullableNested, nullableWitness);
             nonNullReceiver.nestedForward(nonNullNested, nonNullWitness);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.nestedForward(nullableNested, nonNullWitness);
             nullableReceiver.nestedForward(nullableNested, nullableWitness);
             nonNullReceiver.nestedReverse(nonNullNested, nonNullWitness);
             nullableReceiver.nestedReverse(nullableNested, nullableWitness);
-            // BUG: Diagnostic contains: incompatible types
+            // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
             nonNullReceiver.nestedReverse(nullableNested, nonNullWitness);
             nonNullReceiver.nestedReverse(nonNullNested, nonNullWitness);
           }

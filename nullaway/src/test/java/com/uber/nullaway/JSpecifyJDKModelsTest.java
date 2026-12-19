@@ -680,14 +680,14 @@ public class JSpecifyJDKModelsTest extends NullAwayTestsBase {
                 CompletableFuture<@Nullable Void> valid = identity(CompletableFuture.allOf());
               }
               void identityRejectsNonNullPayload() {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                 CompletableFuture<Void> invalid = identity(CompletableFuture.allOf());
               }
               CompletableFuture<@Nullable Void> returned() {
                 return identity(CompletableFuture.allOf());
               }
               CompletableFuture<Void> invalidReturn() {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of CompletableFuture: source has @Nullable Void where target requires Void
                 return identity(CompletableFuture.allOf());
               }
               void identityPreservesNonNullPayload() {
