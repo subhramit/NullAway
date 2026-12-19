@@ -1600,7 +1600,19 @@ public final class GenericsChecks {
         getExecutableTypeForInference(callTree, path, state, calledFromDataflow));
   }
 
-  /** Returns the method type used for inference, after receiver substitution and handler models. */
+  /**
+   * Returns the method type used to generate inference constraints, after receiver substitution and
+   * handler-provided models.
+   *
+   * <p>Type parameters fixed by a method invocation's receiver are substituted. For example, a
+   * method returning {@code T} in {@code Foo<T>} has return type {@code @Nullable Object} when
+   * called on a {@code Foo<@Nullable Object>} receiver.
+   *
+   * <p>The type parameters being inferred at this call remain unsubstituted: the method's type
+   * parameters for a generic method invocation, or the class's and constructor's type parameters
+   * for a diamond constructor call. Unlike {@link #getInvokedMethodTypeAtCall}, this method does
+   * not apply an already-computed inference result for those parameters.
+   */
   private Type.MethodType getExecutableTypeForInference(
       ExpressionTree callTree,
       @Nullable TreePath path,
