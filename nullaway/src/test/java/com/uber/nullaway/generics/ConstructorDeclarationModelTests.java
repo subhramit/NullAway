@@ -52,11 +52,11 @@ public class ConstructorDeclarationModelTests {
               void ordinary(List<@Nullable Object> values) { new Modeled(values); }
               void anonymous(List<@Nullable Object> values) { new Modeled(values) {}; }
               void ordinaryModelStillChecksNestedTypes(List<Object> values) {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: source has Object where target requires @Nullable Object
                 new Modeled(values);
               }
               void anonymousModelStillChecksNestedTypes(List<Object> values) {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: source has Object where target requires @Nullable Object
                 new Modeled(values) {};
               }
               void unmodeledConstructorIsUnchanged(List<Object> values) { new Plain(values); }
@@ -89,11 +89,11 @@ public class ConstructorDeclarationModelTests {
                 new <String> ModeledGeneric("value", values) {};
               }
               void ordinaryModelStillChecksNestedTypes(List<Object> values) {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: source has Object where target requires @Nullable Object
                 new <String> ModeledGeneric("value", values);
               }
               void anonymousModelStillChecksNestedTypes(List<Object> values) {
-                // BUG: Diagnostic contains: incompatible types
+                // BUG: Diagnostic contains: source has Object where target requires @Nullable Object
                 new <String> ModeledGeneric("value", values) {};
               }
               void ordinaryUnmodeledConstructor(List<Object> values) {
