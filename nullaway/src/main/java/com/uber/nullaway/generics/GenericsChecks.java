@@ -3356,7 +3356,12 @@ public final class GenericsChecks {
         getInvokedMethodTypeAtCall(methodSymbol, tree, null, state, false);
     Set<Element> failedVariables =
         inferenceResultsBySite.get(tree) instanceof InferenceFailure
-            ? new LinkedHashSet<>(getCallTypeParameters((ExpressionTree) tree))
+            ? new LinkedHashSet<>(
+                getCallTypeParameters(
+                    (ExpressionTree) tree,
+                    tree instanceof NewClassTree construction
+                        ? getConstructedTypeAtCallSite(construction)
+                        : castToNonNull(ASTHelpers.getType(tree))))
             : Set.of();
     Map<ExpressionTree, FailedFormal> formalsWithFailedInference =
         formalsDependingOnFailedInference(methodSymbol, (ExpressionTree) tree, failedVariables);
@@ -3629,11 +3634,15 @@ public final class GenericsChecks {
 
   /** Returns whether omitted call variables occur in its result, not merely in its inputs. */
   private static boolean hasInferredResultVariables(ExpressionTree call) {
-    Set<Element> variables = new LinkedHashSet<>(getCallTypeParameters(call));
+    Type attributedResult =
+        call instanceof NewClassTree construction
+            ? getConstructedTypeAtCallSite(construction)
+            : castToNonNull(ASTHelpers.getType(call));
+    Set<Element> variables = new LinkedHashSet<>(getCallTypeParameters(call, attributedResult));
     Type result =
         call instanceof MethodInvocationTree invocation
             ? ASTHelpers.getSymbol(invocation).getReturnType()
-            : getConstructedTypeAtCallSite((NewClassTree) call).tsym.type;
+            : attributedResult.tsym.type;
     return TypeVarWithSymbolCollector.containsAny(result, variables::contains);
   }
 
@@ -4254,7 +4263,12 @@ public final class GenericsChecks {
           // determine a type; do not reuse the failed root's result or its unresolved target.
           result =
               runInferenceForCall(
-                  state, path, resolveCallForInference(call, state), null, false, calledFromDataflow);
+                  state,
+                  path,
+                  resolveCallForInference(call, state),
+                  null,
+                  false,
+                  calledFromDataflow);
         }
       }
       Type.MethodType methodTypeAtCallSite = call.site().attributedMethodType();
