@@ -1,6 +1,6 @@
 package com.uber.nullaway.generics;
 
-import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.errorprone.BugPattern.SeverityLevel.SUGGESTION;
 import static com.google.errorprone.matchers.Description.NO_MATCH;
 
@@ -14,6 +14,7 @@ import com.google.errorprone.scanner.ScannerSupplier;
 import com.google.errorprone.util.ASTHelpers;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.NewClassTree;
+import com.sun.source.tree.Tree;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.util.ListBuffer;
@@ -146,6 +147,79 @@ public class ConstructorDeclarationModelTests {
         .doTest();
   }
 
+  /** Creates a full NullAway checker for diagnostic regressions, without the recording handler. */
+  private CompilationTestHelper makeNullAwayTestHelper() {
+    return CompilationTestHelper.newInstance(NullAway.class, getClass())
+        .setArgs(
+            JSpecifyJavacConfig.withJSpecifyModeArgs(
+                List.of("-XepOpt:NullAway:OnlyNullMarked=true")));
+  }
+
+  @Test
+  public void explicitNullableMethodTypeArgumentThroughRawOwner() {
+    makeNullAwayTestHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            @SuppressWarnings("rawtypes")
+            class Test {
+              static class Box<T> {
+                <U extends @Nullable Object> void accept(U value) {}
+              }
+              static class RawSubclass extends Box {
+                void implicitReceiver() { this.<@Nullable String>accept(null); }
+              }
+              void qualifiedReceiver(RawSubclass receiver) {
+                receiver.<@Nullable String>accept(null);
+              }
+              void directlyRawReceiver(Box receiver) {
+                receiver.<@Nullable String>accept(null);
+              }
+              void typedNullableControl(Box<String> receiver) {
+                receiver.<@Nullable String>accept(null);
+              }
+              void typedNonnullControl(Box<String> receiver) {
+                // BUG: Diagnostic contains: passing @Nullable parameter
+                receiver.<String>accept(null);
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void explicitGenericConstructorNestedMismatchKnownGap2193() {
+    makeNullAwayTestHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.List;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            class Test {
+              static class Foo { <T> Foo(T value) {} }
+              static <T> void accept(T value) {}
+              void ordinaryConstructor(List<Object> values) {
+                // TODO(#2193): Explicit constructor type arguments should expose the nested mismatch.
+                new <List<@Nullable Object>> Foo(values);
+              }
+              void anonymousConstructor(List<Object> values) {
+                // TODO(#2193): The anonymous constructor also misses the nested mismatch.
+                new <List<@Nullable Object>> Foo(values) {};
+              }
+              void explicitMethodControl(List<Object> values) {
+                // BUG: Diagnostic contains: incompatible
+                Test.<List<@Nullable Object>>accept(values);
+              }
+            }
+            """)
+        .doTest();
+  }
+
   @Test
   public void genericConstructorParameterModelsUseDeclaration() {
     makeTestHelper()
@@ -214,31 +288,37 @@ public class ConstructorDeclarationModelTests {
       Symbol.MethodSymbol declaration = null;
       for (Symbol member : owner.members().getSymbols()) {
         if (member instanceof Symbol.MethodSymbol method && method.isConstructor()) {
-          assertThat(declaration).isNull();
+          assertWithMessage("%s", state.getSourceForNode(tree)).that(declaration).isNull();
           declaration = method;
         }
       }
-      assertThat(declaration).isNotNull();
+      assertWithMessage("%s", state.getSourceForNode(tree)).that(declaration).isNotNull();
       if (tree.getClassBody() != null) {
-        assertThat(ASTHelpers.getSymbol(tree)).isNotSameInstanceAs(declaration);
+        assertWithMessage("%s", state.getSourceForNode(tree))
+            .that(ASTHelpers.getSymbol(tree))
+            .isNotSameInstanceAs(declaration);
       } else {
-        assertThat(ASTHelpers.getSymbol(tree)).isSameInstanceAs(declaration);
+        assertWithMessage("%s", state.getSourceForNode(tree))
+            .that(ASTHelpers.getSymbol(tree))
+            .isSameInstanceAs(declaration);
       }
       NullAway analysis = new NullAway(state.errorProneOptions().getFlags());
-      RecordingHandler handler = new RecordingHandler(declaration, null);
+      RecordingHandler handler = new RecordingHandler(declaration, null, tree);
       GenericsChecks checks = new GenericsChecks(analysis, analysis.getConfig(), handler);
       if (owner.getSimpleName().toString().endsWith("Scalar")) {
-        assertThat(checks.getGenericParameterNullnessAtInvocation(0, declaration, tree, state))
+        assertWithMessage("%s", state.getSourceForNode(tree))
+            .that(checks.getGenericParameterNullnessAtInvocation(0, declaration, tree, state))
             .isEqualTo(
                 owner.getSimpleName().contentEquals("ModeledScalar")
                     ? Nullness.NULLABLE
                     : Nullness.NONNULL);
-        assertThat(checks.getGenericParameterNullnessAtInvocation(1, declaration, tree, state))
+        assertWithMessage("%s", state.getSourceForNode(tree))
+            .that(checks.getGenericParameterNullnessAtInvocation(1, declaration, tree, state))
             .isEqualTo(Nullness.NONNULL);
       } else {
         checks.compareGenericTypeParameterNullabilityForCall(declaration, tree, state);
       }
-      assertThat(handler.calls).isGreaterThan(0);
+      assertWithMessage("%s", state.getSourceForNode(tree)).that(handler.calls).isGreaterThan(0);
       return NO_MATCH;
     }
 
@@ -250,15 +330,17 @@ public class ConstructorDeclarationModelTests {
         return NO_MATCH;
       }
       NullAway analysis = new NullAway(state.errorProneOptions().getFlags());
-      RecordingHandler handler = new RecordingHandler(method, tree);
+      RecordingHandler handler = new RecordingHandler(method, tree, tree);
       GenericsChecks checks = new GenericsChecks(analysis, analysis.getConfig(), handler);
-      assertThat(checks.getGenericParameterNullnessAtInvocation(0, method, tree, state))
+      assertWithMessage("%s", state.getSourceForNode(tree))
+          .that(checks.getGenericParameterNullnessAtInvocation(0, method, tree, state))
           .isEqualTo(Nullness.NONNULL);
-      assertThat(
+      assertWithMessage("%s", state.getSourceForNode(tree))
+          .that(
               checks.getGenericReturnNullnessAtInvocation(
                   method, tree, state.getPath(), state, false))
           .isEqualTo(Nullness.NULLABLE);
-      assertThat(handler.calls).isGreaterThan(0);
+      assertWithMessage("%s", state.getSourceForNode(tree)).that(handler.calls).isGreaterThan(0);
       return NO_MATCH;
     }
   }
@@ -267,12 +349,16 @@ public class ConstructorDeclarationModelTests {
   private static final class RecordingHandler implements Handler {
     private final Symbol.MethodSymbol expected;
     private final @Nullable MethodInvocationTree expectedInvocation;
+    private final Tree tree;
     private int calls;
 
     RecordingHandler(
-        Symbol.MethodSymbol expected, @Nullable MethodInvocationTree expectedInvocation) {
+        Symbol.MethodSymbol expected,
+        @Nullable MethodInvocationTree expectedInvocation,
+        Tree tree) {
       this.expected = expected;
       this.expectedInvocation = expectedInvocation;
+      this.tree = tree;
     }
 
     /** Records identity before returning a declaration-keyed model used by actual checking. */
@@ -283,10 +369,12 @@ public class ConstructorDeclarationModelTests {
         VisitorState state,
         @Nullable MethodInvocationTree invocation) {
       calls++;
-      assertThat(method).isSameInstanceAs(expected);
-      assertThat(invocation).isSameInstanceAs(expectedInvocation);
+      assertWithMessage("%s", state.getSourceForNode(tree)).that(method).isSameInstanceAs(expected);
+      assertWithMessage("%s", state.getSourceForNode(tree))
+          .that(invocation)
+          .isSameInstanceAs(expectedInvocation);
       if (!method.isConstructor()) {
-        assertThat(invocation).isNotNull();
+        assertWithMessage("%s", state.getSourceForNode(tree)).that(invocation).isNotNull();
         return new Type.MethodType(
             type.argtypes,
             TypeSubstitutionUtils.typeWithAnnot(
@@ -294,7 +382,7 @@ public class ConstructorDeclarationModelTests {
             type.thrown,
             type.tsym);
       }
-      assertThat(invocation).isNull();
+      assertWithMessage("%s", state.getSourceForNode(tree)).that(invocation).isNull();
       if (!method.owner.getSimpleName().toString().startsWith("Modeled")) {
         return type;
       }
@@ -327,7 +415,7 @@ public class ConstructorDeclarationModelTests {
     @Override
     public ImmutableSet<PolyNullLocation> onGetPolyNullLocations(
         Symbol.MethodSymbol method, VisitorState state) {
-      assertThat(method.isConstructor()).isFalse();
+      assertWithMessage("%s", state.getSourceForNode(tree)).that(method.isConstructor()).isFalse();
       return ImmutableSet.of();
     }
   }
