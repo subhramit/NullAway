@@ -173,8 +173,9 @@ public class TypeSubstitutionUtils {
   }
 
   /**
-   * Restores declaration attributes onto a forwarding executable's bounds by constructor variable
-   * index, retaining the executable's variable symbols and leaving both declarations untouched.
+   * Restores bound annotations from {@code annotationSource}, matching type variables by position.
+   * For an anonymous-class constructor, the source is its superclass constructor. Neither
+   * declaration is modified.
    */
   static Type restoreMemberDeclarationBounds(
       Types types, Type memberType, Symbol.MethodSymbol annotationSource, Config config) {
@@ -184,11 +185,12 @@ public class TypeSubstitutionUtils {
     }
     java.util.List<Type> bounds = new java.util.ArrayList<>();
     for (Type variable : declaration.tvars) {
-      bounds.add(((Type.TypeVar) variable).getUpperBound());
+      bounds.add(variable.getUpperBound());
     }
     boolean changed = false;
+    // javac can drop annotations from TypeVar bounds while retaining them in the symbol's
+    // attributes.
     for (Attribute.TypeCompound annotation : annotationSource.getRawTypeAttributes()) {
-
       if (annotation.position.type != TargetType.METHOD_TYPE_PARAMETER_BOUND
           || annotation.type.tsym == null) {
         continue;
@@ -384,14 +386,10 @@ public class TypeSubstitutionUtils {
     ListBuffer<Type> repairedBounds = new ListBuffer<>();
     boolean changed = false;
     for (int i = 0; i < original.tvars.size(); i++) {
-      Type bound = ((Type.TypeVar) resolved.tvars.get(i)).getUpperBound();
+      Type bound = resolved.tvars.get(i).getUpperBound();
       Type restored =
           restoreReceiverInstantiatedBound(
-              ((Type.TypeVar) original.tvars.get(i)).getUpperBound(),
-              bound,
-              replacements,
-              types,
-              config);
+              original.tvars.get(i).getUpperBound(), bound, replacements, types, config);
       repairedBounds.append(restored);
       changed |= restored != bound;
     }
@@ -419,7 +417,7 @@ public class TypeSubstitutionUtils {
     for (Type variable : typeVariables) {
       Type.TypeVar detached =
           TYPE_METADATA_BUILDER.createDetachedTypeVar(
-              (Type.TypeVar) variable, ((Type.TypeVar) variable).getUpperBound());
+              (Type.TypeVar) variable, variable.getUpperBound());
       detachedVariables.append(detached);
       methodVariables.put(variable.asElement(), detached);
     }
@@ -430,10 +428,11 @@ public class TypeSubstitutionUtils {
               substituteTypeVariables(completedBounds.get(i), methodVariables, types, config));
     }
     Type methodType = substituteTypeVariables(executable, methodVariables, types, config);
+    // Annotated uses such as @Nullable U are separate TypeVar objects. Update their bounds only
+    // after every variable's bound is complete (see annotatedForwardPeersUseTheCompletedBound).
     Set<Type> visited = Collections.newSetFromMap(new IdentityHashMap<>());
     for (Type variable : variables) {
-      synchronizeReceiverInstantiatedBounds(
-          ((Type.TypeVar) variable).getUpperBound(), methodVariables, visited);
+      synchronizeReceiverInstantiatedBounds(variable.getUpperBound(), methodVariables, visited);
     }
     synchronizeReceiverInstantiatedBounds(methodType, methodVariables, visited);
     return new Type.ForAll(variables, methodType);

@@ -237,7 +237,7 @@ public final class GenericsChecks {
       Type.MethodType methodType,
       List<Symbol.TypeVariableSymbol> declaredTypeParameters,
       Type attributedResult) {
-    /** Returns the modeled return type, or the constructed type rather than constructor void. */
+    /** Returns the modeled return type, or the constructed type rather than {@code void}. */
     Type resultTemplate() {
       return call.site().tree() instanceof NewClassTree
           ? attributedResult.tsym.type
@@ -249,7 +249,8 @@ public final class GenericsChecks {
    * Syntax for a method invocation or constructor call.
    *
    * @param tree the call expression
-   * @param symbol javac's call symbol; anonymous classes use a synthetic forwarding constructor
+   * @param symbol javac's call symbol; anonymous classes use a synthetic anonymous-class
+   *     constructor
    * @param explicitTypeArguments explicit method or constructor type arguments, not class arguments
    */
   private record CallSiteInfo(
@@ -1570,9 +1571,8 @@ public final class GenericsChecks {
         callMethodType =
             inferredExpression.equals(callTree)
                 ? inferenceCall.methodType()
-                : resolveCallForInference(
-                        (ExpressionTree) inferredExpression, path, state, calledFromDataflow)
-                    .methodType();
+                : getExecutableTypeForInference(
+                    (ExpressionTree) inferredExpression, path, state, calledFromDataflow);
       }
       Map<Element, Type> argumentTypes =
           successResult.typeVarNullabilityForSite(inferredExpression);
@@ -1792,38 +1792,41 @@ public final class GenericsChecks {
     return variables;
   }
 
-  /**
-   * Prepares inference using the tree's declaration, substituting only a method invocation's
-   * receiver. Constructor inference leaves the class and constructor type parameters open.
-   */
+  /** Prepares the modeled method type and metadata used to infer a call's type arguments. */
   private InferenceCall resolveCallForInference(
       ExpressionTree callTree,
       @Nullable TreePath path,
       VisitorState state,
       boolean calledFromDataflow) {
+    return resolveCallForInference(
+        resolveUnmodeledCallForInference(callTree, path, state, calledFromDataflow), state);
+  }
+
+  /**
+   * Resolves an unmodeled inference call, substituting only a method invocation's receiver.
+   * Constructor inference leaves the class and constructor type parameters open.
+   */
+  private ResolvedCall resolveUnmodeledCallForInference(
+      ExpressionTree callTree,
+      @Nullable TreePath path,
+      VisitorState state,
+      boolean calledFromDataflow) {
     CallSiteInfo site = CallSiteInfo.create(callTree);
+    Symbol.MethodSymbol declaration = getDeclarationForInference(callTree, state);
     Type receiver =
         callTree instanceof MethodInvocationTree
             ? getEnclosingTypeForCallExpression(
                 site.symbol(), callTree, path, state, calledFromDataflow)
             : null;
-    ResolvedCall call = resolveCallSiteForChecking(site, site.symbol(), receiver, state);
-    if (callTree instanceof NewClassTree construction
-        && isDiamondConstructorCall(construction)
-        && construction.getClassBody() != null) {
-      // Use the superclass constructor to restore its declared bound annotations.
-      Symbol.MethodSymbol declaration =
-          analysis.getSymbolOfSuperConstructor(site.symbol(), state);
-      // Keep synthetic anonymous-class constructor variables for registration and javac
-      // attribution.
-      call =
-          new ResolvedCall(
-              site,
-              declaration,
-              TypeSubstitutionUtils.restoreMemberDeclarationBounds(
-                  state.getTypes(), call.executableType(), declaration, config));
+    Type executable = executableTypeAsMember(site.symbol(), receiver, state);
+    if (!site.symbol().equals(declaration)) {
+      // Restore superclass bounds while keeping synthetic anonymous-class constructor variables
+      // for registration and javac attribution.
+      executable =
+          TypeSubstitutionUtils.restoreMemberDeclarationBounds(
+              state.getTypes(), executable, declaration, config);
     }
-    return resolveCallForInference(call, state);
+    return new ResolvedCall(site, declaration, executable);
   }
 
   /** Adds the modeled method type and inference-only metadata to an already resolved call. */
@@ -1838,6 +1841,30 @@ public final class GenericsChecks {
         getExecutableTypeForInference(call, state),
         List.copyOf(getCallTypeParameters(tree, attributedResult)),
         attributedResult);
+  }
+
+  /** Returns the declaration used for inference bounds and handler models. */
+  private Symbol.MethodSymbol getDeclarationForInference(
+      ExpressionTree callTree, VisitorState state) {
+    Symbol.MethodSymbol symbol =
+        (Symbol.MethodSymbol) castToNonNull(ASTHelpers.getSymbol(callTree));
+    if (callTree instanceof NewClassTree construction
+        && isDiamondConstructorCall(construction)
+        && construction.getClassBody() != null) {
+      // For an anonymous class, use the superclass constructor, not its synthetic constructor.
+      return analysis.getSymbolOfSuperConstructor(symbol, state);
+    }
+    return symbol;
+  }
+
+  /** Returns a modeled method type without computing inference-only metadata. */
+  private Type.MethodType getExecutableTypeForInference(
+      ExpressionTree callTree,
+      @Nullable TreePath path,
+      VisitorState state,
+      boolean calledFromDataflow) {
+    return getExecutableTypeForInference(
+        resolveUnmodeledCallForInference(callTree, path, state, calledFromDataflow), state);
   }
 
   /**
@@ -1880,12 +1907,12 @@ public final class GenericsChecks {
    * a method's signature. Diamond arguments also come from the constructed type.
    */
   private Map<Element, Type> getJavacInstantiationsForCall(
-      ExpressionTree call,
-      Type.MethodType declaration,
-      List<Symbol.TypeVariableSymbol> variables,
-      VisitorState state) {
+      InferenceCall inferenceCall, VisitorState state) {
+    ExpressionTree call = inferenceCall.call().site().tree();
+    Type.MethodType declaration = inferenceCall.methodType();
+    List<Symbol.TypeVariableSymbol> variables = inferenceCall.declaredTypeParameters();
     if (call instanceof NewClassTree construction) {
-      Type allocated = getConstructedTypeAtCallSite(construction);
+      Type allocated = inferenceCall.attributedResult();
       Map<Element, Type> result =
           JavacInstantiations.inferInstantiations(
               allocated.tsym.type, allocated, variables, state, config);
@@ -1904,6 +1931,10 @@ public final class GenericsChecks {
             variables,
             state,
             config);
+    // A variable used only in bounds, e.g., <T extends Number> void f(), has no attributed match.
+    // Use its bound here to avoid incomplete inference; inferInstantiations only matches
+    // occurrences
+    // in the signature and must not fill in missing or rejected matches.
     Map<Element, Type> instantiatedBounds =
         getInstantiatedUpperBounds(declaration, variables, state);
     Set<Element> variableSymbols = new LinkedHashSet<>(variables);
@@ -1921,9 +1952,6 @@ public final class GenericsChecks {
       boolean unresolved =
           TypeVarWithSymbolCollector.containsAny(substitutedBound, variableSymbols::contains);
       if (!unresolved && !(substitutedBound instanceof Type.TypeVar)) {
-        // A variable absent from the executable signature cannot affect observable call types.
-        // Its non-recursive bound is a valid representative instantiation; root defaults remain
-        // the solver's responsibility. Recursive or unresolved bounds remain explicitly incomplete.
         result.put(variable, substitutedBound);
       }
     }
@@ -2027,7 +2055,7 @@ public final class GenericsChecks {
             typeParameters,
             instantiatedBounds,
             markedBounds,
-            getJavacInstantiationsForCall(callTree, methodType, callVariables, state));
+            getJavacInstantiationsForCall(inferenceCall, state));
 
     Type.MethodType methodTypeForSite =
         (Type.MethodType)
